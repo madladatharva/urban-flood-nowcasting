@@ -1,6 +1,6 @@
 # Learning and project roadmap
 
-M0 is complete. M1 has a [provisional checklist](research/problem-statement.md), with official confirmation pending. M2 is the next learning milestone.
+M0 is complete. M1 has a [provisional checklist](research/problem-statement.md), with official confirmation pending. M2 has a checked [water balance example](water-balance.md). M3 is next.
 
 | Milestone | Learn or build | Completion evidence |
 | --- | --- | --- |

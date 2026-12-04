@@ -18,6 +18,13 @@ Record a short entry for each meaningful learning milestone. Do not claim that t
 - Official confirmation, dataset availability, and evaluation criteria remain open. See the [requirements checklist](research/problem-statement.md).
 - Next, calculate the water balance for a hypothetical street and drain by hand.
 
+## 2026-12-04 — Street water balance
+
+- Worked through one invented street, one low spot, and one drain in [the water balance lesson](water-balance.md).
+- Converted rainfall depth to volume, compared storm durations, tracked stored water every 15 minutes, and calculated the average depth for a fixed pool area.
+- Checked that water added equals water stored plus water drained. The result depends on simplified runoff, drain capacity, and pool-area assumptions.
+- Next, check what data we could use to demonstrate and validate the same ideas in a real study area.
+
 ## Future entry format
 
 Use a dated heading with the topic, followed by: question, explanation or worked example, work completed, checks and evidence, assumptions or remaining confusion, and the next small step. Link to the relevant commit or experiment when available.

@@ -4,7 +4,7 @@ Last updated: 2026-12-04
 
 ## Current phase
 
-Requirements research and hydrology fundamentals. The archive-based checklist is ready for learning exercises. Official confirmation remains open.
+Data feasibility for a small demonstration. Official confirmation of the archive-based requirements remains open.
 
 ## Completed
 
@@ -13,10 +13,11 @@ Requirements research and hydrology fundamentals. The archive-based checklist is
 - Organized research, dataset, decision, learning, and roadmap documents.
 - Added file-format defaults, ignore rules, and GitHub task and review templates.
 - Recorded five provisional requirements and the remaining source gaps in [the requirements checklist](research/problem-statement.md).
+- Documented and checked the [first water balance exercise](water-balance.md) using an invented street and one drain.
 
 ## Next task
 
-Work through the water balance for one street, one low point, and one drain. Convert rainfall depth over an area into volume, subtract the drained volume, and explain what remains under the stated assumptions.
+Identify candidate study areas and use the [data catalog](research/data-catalog.md) to check whether rainfall, terrain, drainage, and flood observations are accessible at a scale that supports the demonstration. Start with drainage and flood observations, since the demonstration needs a way to represent drainage and check its results. Record gaps before choosing a location.
 
 When the official listing is available, compare it with the checklist and update the [source register](research/sources.md).
 
