@@ -14,4 +14,20 @@ Run `python3 terrain.py` to see water move between two neighbouring areas at dif
 
 Run `python3 grid.py` for a 3 × 3 terrain with a drain in the centre. It prints the water balance during the storm and a grid of final depths. This prototype uses synthetic uniform rainfall, a closed boundary, and a simplified rule for sharing water across neighbouring cells. Its timing has yet to be calibrated against real flow. Run `python3 -m unittest test_grid` to check the grid model.
 
+## Run the real-terrain demo
+
+The sample uses a 900 m square near Kurla, Mumbai, centred at 19.0630° N, 72.8825° E. It resamples [Copernicus DEM GLO-30](https://registry.opendata.aws/copernicus-dem/) onto a 30 m grid in UTM zone 43N, then writes a GeoTIFF of simulated water depth in centimetres. The elevations can include roofs and vegetation. The demo applies synthetic rain with a closed boundary and no drainage network.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+mkdir -p data
+curl --fail --location \
+  https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_E072_00_DEM/Copernicus_DSM_COG_10_N19_00_E072_00_DEM.tif \
+  --output data/kurla_copernicus.tif
+.venv/bin/python real_terrain.py
+```
+
+Elevation source: Copernicus DEM GLO-30, 2021 release via AWS, tile N19 E072. [Licence and attribution terms](https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf#page=15). Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
