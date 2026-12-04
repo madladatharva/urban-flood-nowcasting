@@ -106,4 +106,15 @@ The response includes the shortest route and the screened alternative as GeoJSON
 
 Add `--viewer` to the server command and open [the map on localhost](http://127.0.0.1:8000/) to select your own trip. Choose **Pick start** and **Pick end** and select the corresponding dots on the map. You can move from cell to cell with the arrow keys and select a nearby road node with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip.
 
+## Check a replay against flood observations
+
+```sh
+.venv/bin/python validate_replay.py examples/kurla_public_evidence.csv \
+  --replay outputs/kurla_replay_network_depth.tif
+```
+
+This public evidence sample produces zero matched observations. The reports describe waterlogging, but lack a confirmed street point and time inside the pilot. The gauge entry measures rain and is context only. The command reports why each row was excluded and leaves validation scores empty.
+
+For a usable record, supply a surface observation's latitude, longitude, timestamp with UTC offset, and source. Use `wet` or `dry` for an observed condition, `depth` with a measured depth in centimetres, or `context` for supporting reports. The checker samples the containing cell in the nearest replay frame within 15 minutes and skips exact time ties. A 0.1 cm model threshold is used for wet/dry checks and can be changed with `--wet-threshold-cm`. The counts describe the supplied points, and depth error is reported only for measured depths.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
