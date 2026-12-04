@@ -1,0 +1,69 @@
+import unittest
+
+from grid import simulate_grid
+
+
+class GridSimulationTests(unittest.TestCase):
+    def test_four_neighbours_share_a_limited_supply(self):
+        # The centre starts with 10 litres. Its neighbours each receive 2.5.
+        step, = simulate_grid(
+            ((0, 0, 0), (0, 1, 0), (0, 0, 0)),
+            (10,),
+            cell_area_m2=1,
+            step_minutes=15,
+        )
+        self.assertEqual(
+            step.depth_cm, ((1, 1.25, 1), (1.25, 0, 1.25), (1, 1.25, 1))
+        )
+        self.assertAlmostEqual(step.stored_l, 90)
+
+    def test_water_crosses_only_shared_edges_per_step(self):
+        step, = simulate_grid(
+            ((1, 0, 0), (0, 0, 0)),
+            (10,),
+            cell_area_m2=1,
+            step_minutes=15,
+        )
+        self.assertEqual(step.depth_cm, ((0, 1.5, 1), (1.5, 1, 1)))
+
+    def test_basin_storm_balances_at_every_step(self):
+        steps = simulate_grid(
+            ((0.08, 0.04, 0.08), (0.04, 0, 0.04), (0.08, 0.04, 0.08)),
+            (12, 8, 0, 0),
+            cell_area_m2=25,
+            step_minutes=15,
+            drain_capacity_lph=((0, 0, 0), (0, 600, 0), (0, 0, 0)),
+        )
+        self.assertAlmostEqual(steps[0].depth_cm[1][1], 2.6)
+        previous_l = 0.0
+        for step in steps:
+            self.assertLessEqual(step.drained_l, 150)
+            self.assertAlmostEqual(previous_l + step.rain_l, step.stored_l + step.drained_l)
+            previous_l = step.stored_l
+
+    def test_drain_stops_when_the_cell_is_empty(self):
+        wet, dry = simulate_grid(
+            ((0,),),
+            (2, 0),
+            cell_area_m2=10,
+            step_minutes=15,
+            drain_capacity_lph=((600,),),
+        )
+        self.assertEqual((wet.drained_l, dry.drained_l), (20, 0))
+        self.assertEqual(wet.stored_l, 0)
+
+    def test_ragged_terrain_and_mismatched_drains_are_rejected(self):
+        for elevations, drains in (
+            (((0, 0), (0,)), None),
+            (((0, 0),), ((0,),)),
+        ):
+            with self.subTest(elevations=elevations, drains=drains):
+                with self.assertRaises(ValueError):
+                    simulate_grid(
+                        elevations, (0,), cell_area_m2=1, step_minutes=15,
+                        drain_capacity_lph=drains,
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

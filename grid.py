@@ -1,0 +1,142 @@
+"""Simulate rain and drainage across a small synthetic terrain grid."""
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from math import isfinite
+
+
+@dataclass(frozen=True)
+class GridStep:
+    elapsed_minutes: float
+    rain_l: float
+    drained_l: float
+    stored_l: float
+    depth_cm: tuple[tuple[float, ...], ...]
+
+
+def _route_water(
+    available_l: list[float],
+    ground_m: list[float],
+    neighbours: list[tuple[int, int]],
+    cell_area_m2: float,
+) -> list[float]:
+    requested_out_l = [0.0] * len(available_l)
+    transfers = []
+    litres_per_metre = 1000 * cell_area_m2
+    for first, second in neighbours:
+        ground_gap_m = ground_m[first] - ground_m[second]
+        water_gap_l = available_l[first] - available_l[second]
+        # Equalizing a pair would move half its surface gap. Allow a
+        # quarter of that per edge because a cell can have four neighbours.
+        requested_l = (ground_gap_m * litres_per_metre + water_gap_l) / 8
+        if requested_l > 0:
+            source, target = first, second
+        elif requested_l < 0:
+            source, target = second, first
+            requested_l = -requested_l
+        else:
+            continue
+        if available_l[source] > 0:
+            requested_out_l[source] += requested_l
+            transfers.append((source, target, requested_l))
+
+    # Plan all transfers from the same snapshot. Scale requests from a cell
+    # together when the neighbours are asking for more water than it has.
+    outgoing_l = [min(water, demand) for water, demand in zip(available_l, requested_out_l)]
+    routed_l = [water - out for water, out in zip(available_l, outgoing_l)]
+    for source, target, requested_l in transfers:
+        share = requested_l / requested_out_l[source]
+        routed_l[target] += share * outgoing_l[source]
+    return routed_l
+
+
+def simulate_grid(
+    elevations_m: Sequence[Sequence[float]],
+    rainfall_mm_per_step: Iterable[float],
+    *,
+    cell_area_m2: float,
+    step_minutes: float,
+    drain_capacity_lph: Sequence[Sequence[float]] | None = None,
+) -> list[GridStep]:
+    """Start dry, apply uniform rain, route once, then drain during each step."""
+    if not elevations_m or not elevations_m[0]:
+        raise ValueError("elevations_m must be a nonempty rectangular grid")
+    rows, columns = len(elevations_m), len(elevations_m[0])
+    if any(len(row) != columns for row in elevations_m):
+        raise ValueError("elevations_m must be a nonempty rectangular grid")
+    ground_m = [height for row in elevations_m for height in row]
+    if any(not isfinite(height) for height in ground_m):
+        raise ValueError("elevations must be finite")
+    if not isfinite(cell_area_m2) or cell_area_m2 <= 0:
+        raise ValueError("cell_area_m2 must be finite and greater than zero")
+    if not isfinite(step_minutes) or step_minutes <= 0:
+        raise ValueError("step_minutes must be finite and greater than zero")
+
+    if drain_capacity_lph is None:
+        drain_limits_l = [0.0] * len(ground_m)
+    else:
+        if len(drain_capacity_lph) != rows or any(
+            len(row) != columns for row in drain_capacity_lph
+        ):
+            raise ValueError("drain_capacity_lph must have the same shape as elevations_m")
+        capacities_lph = [rate for row in drain_capacity_lph for rate in row]
+        if any(not isfinite(rate) or rate < 0 for rate in capacities_lph):
+            raise ValueError("drain capacities must be finite and nonnegative")
+        drain_limits_l = [rate * (step_minutes / 60) for rate in capacities_lph]
+
+    # Visit every shared edge once. The outside boundary is closed.
+    neighbours = []
+    for row in range(rows):
+        for column in range(columns):
+            cell = row * columns + column
+            if column + 1 < columns:
+                neighbours.append((cell, cell + 1))
+            if row + 1 < rows:
+                neighbours.append((cell, cell + columns))
+
+    stored_l = [0.0] * len(ground_m)
+    steps = []
+    for step, rain_mm in enumerate(rainfall_mm_per_step, start=1):
+        if not isfinite(rain_mm) or rain_mm < 0:
+            raise ValueError(f"rainfall at step {step} must be finite and nonnegative")
+        rain_per_cell_l = rain_mm * cell_area_m2
+        available_l = [water + rain_per_cell_l for water in stored_l]
+        routed_l = _route_water(available_l, ground_m, neighbours, cell_area_m2)
+        drained_l = [min(water, limit) for water, limit in zip(routed_l, drain_limits_l)]
+        stored_l = [water - drained for water, drained in zip(routed_l, drained_l)]
+        depths_cm = tuple(
+            tuple(water / cell_area_m2 / 10 for water in stored_l[start:start + columns])
+            for start in range(0, len(stored_l), columns)
+        )
+        steps.append(GridStep(
+            elapsed_minutes=step * step_minutes,
+            rain_l=rain_per_cell_l * len(ground_m),
+            drained_l=sum(drained_l),
+            stored_l=sum(stored_l),
+            depth_cm=depths_cm,
+        ))
+    return steps
+
+
+def main() -> None:
+    steps = simulate_grid(
+        ((0.08, 0.04, 0.08), (0.04, 0.00, 0.04), (0.08, 0.04, 0.08)),
+        (12, 8, 0, 0, 0, 0),
+        cell_area_m2=25,
+        step_minutes=15,
+        drain_capacity_lph=((0, 0, 0), (0, 600, 0), (0, 0, 0)),
+    )
+    print("Synthetic 3 × 3 terrain with one drain in the centre")
+    print("Time (min)     Rain (L)    Drained (L)    Stored (L)    Centre (cm)")
+    for step in steps:
+        print(
+            f"{step.elapsed_minutes:10g} {step.rain_l:12g}"
+            f" {step.drained_l:14g} {step.stored_l:13.1f} {step.depth_cm[1][1]:14.2f}"
+        )
+    print("\nFinal depth in each cell (cm):")
+    for row in steps[-1].depth_cm:
+        print(" ".join(f"{depth:5.2f}" for depth in row))
+
+
+if __name__ == "__main__":
+    main()
