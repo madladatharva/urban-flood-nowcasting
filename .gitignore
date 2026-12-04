@@ -26,9 +26,8 @@ dist/
 build/
 coverage/
 
-# Local data and generated results; keep policy documentation
-/data/*
-!/data/README.md
+# Local data and generated results
+/data/
 /outputs/
 /work/
 /scratch/
