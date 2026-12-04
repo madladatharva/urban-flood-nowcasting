@@ -15,7 +15,18 @@ A step-by-step learning project associated with **SIH26085**, built from scratch
 
 The initial discussion proposed a physics-based approach, with machine learning considered later if useful. The scope and prediction window above are planning targets, not validated capabilities.
 
-Next research steps:
+## Start here
+
+- [Project status and next task](docs/project-status.md)
+- [Learning roadmap](docs/roadmap.md)
+- [Documentation index](docs/README.md)
+- [Contribution and commit workflow](CONTRIBUTING.md)
+- [Guidance for coding assistants](AGENTS.md)
+- [Data policy](data/README.md)
+
+For now, only a text editor, Git, and GitHub access are needed. Runtime setup and dependencies will be added with the first implementation milestone. The repository contains documentation and housekeeping files only.
+
+## Next research steps
 
 1. Verify the official SIH26085 statement and record authoritative sources and requirements.
 2. Learn the hydrology and geospatial fundamentals needed for a small demonstrator.
