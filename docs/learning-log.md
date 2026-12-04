@@ -11,6 +11,13 @@ Record a short entry for each meaningful learning milestone. Do not claim that t
 - Open question: What does the official SIH26085 statement require?
 - Next step: Verify and summarize the problem statement before choosing tools.
 
+## 2026-12-04 — Requirements review
+
+- Reviewed two community archive versions and recorded five provisional requirements with proposed demonstration checks.
+- Introduced the distinction between a rainfall nowcast, which describes incoming rain, and a flood nowcast, which estimates where that rain will collect after flowing over terrain and through drains.
+- Official confirmation, dataset availability, and evaluation criteria remain open. See the [requirements checklist](research/problem-statement.md).
+- Next, calculate the water balance for a hypothetical street and drain by hand.
+
 ## Future entry format
 
 Use a dated heading with the topic, followed by: question, explanation or worked example, work completed, checks and evidence, assumptions or remaining confusion, and the next small step. Link to the relevant commit or experiment when available.

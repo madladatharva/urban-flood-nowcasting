@@ -1,6 +1,12 @@
 # Research source register
 
-No official requirement source or technical reference has been independently verified during repository setup.
+## Problem statement sources
+
+| ID | Source | Checked | Relevant sections and verification status |
+| --- | --- | --- | --- |
+| S1 | [SIH26085, VUCE-hosted community archive](https://sih2026.vuce.in/ps/SIH26085) | 2026-12-04 | The metadata and problem description support the provisional checklist. This is an unofficial copy. |
+| S2 | [SIH26085, ankus.dev community archive](https://sih2026.ankus.dev/en/ps/SIH26085) | 2026-12-04 | The metadata and problem description agree with S1 on the ID, organization, category, and technical scope. The displayed deadline differs. Both pages are community archive versions. |
+| S3 | [Smart India Hackathon 2026 problem listings](https://sih.gov.in/sih2026PS) | 2026-12-04 | The official destination linked by S1 and S2 could not be opened during this check. Official wording and submission details remain pending. |
 
 ## Context already available
 
@@ -12,7 +18,7 @@ The earlier conversation is available as [Urban Flood Brainstorming](https://cha
 
 ## Adding a source
 
-Assign `S1`, `S2`, and so on. Record:
+Assign the next available source ID. Record:
 
 - Title, author or issuing organization, publication date or version, and direct URL.
 - Access date in `YYYY-MM-DD` format.

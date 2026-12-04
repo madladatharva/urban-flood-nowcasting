@@ -1,11 +1,11 @@
 # Learning and project roadmap
 
-This is a provisional sequence, not a committed implementation specification. Adjust it after requirements and data research. M0 is complete; M1 is next. Later milestones have not started.
+M0 is complete. M1 has a [provisional checklist](research/problem-statement.md), with official confirmation pending. M2 is the next learning milestone.
 
 | Milestone | Learn or build | Completion evidence |
 | --- | --- | --- |
 | M0: Organize | Git workflow, agent guidance, project notes | Documentation and housekeeping committed and reviewed |
-| M1: Verify requirements | What SIH26085 actually requests | Sourced requirement checklist with explicit unknowns |
+| M1: Verify requirements | What SIH26085 asks teams to deliver | Sourced checklist, explicit unknowns, and comparison against the official statement when accessible |
 | M2: Learn fundamentals | Rainfall units, runoff, terrain, drainage, and water balance | Explain a small numerical example with consistent units |
 | M3: Check feasibility | Study area, data access, licenses, resolution, validation observations | Data catalog and a justified smallest demonstration scope |
 | M4: Choose the first experiment | Runtime, minimal dependencies, reproducibility, and success criteria | Decision note and runnable setup instructions before adding the experiment |
