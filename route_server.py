@@ -14,7 +14,7 @@ from rasterio.transform import xy
 from rasterio.warp import transform
 
 from real_terrain import CELLS_PER_SIDE, STUDY_CRS, study_grid_transform
-from replay_map import read_replay, validate_replay_comparison
+from replay_map import map_data, read_replay, render_map_html, validate_replay_comparison
 from roads import FLAG_THRESHOLD_CM, read_osm
 from routing import RoadGraph, Route, build_road_graph, screen_route, shortest_path
 
@@ -27,6 +27,7 @@ ROAD_ATTRIBUTION = {
     "licence": "ODbL",
     "url": "https://www.openstreetmap.org/copyright",
 }
+DEMO_ROUTE = (7380517077, 13394483489)
 
 
 class RequestError(Exception):
@@ -58,7 +59,12 @@ class RouteReplay:
     def nodes(self) -> dict:
         return {
             "nodes": [
-                {"id": node, "longitude": lon, "latitude": lat}
+                {
+                    "id": node,
+                    "longitude": lon,
+                    "latitude": lat,
+                    "grid_point": self.graph.positions[node],
+                }
                 for node, (lon, lat) in sorted(self.coordinates.items())
             ],
             "road_attribution": ROAD_ATTRIBUTION,
@@ -111,6 +117,7 @@ class RouteReplay:
     def describe_route(self, route: Route) -> dict:
         return {
             "distance_m": round(route.metres, 2),
+            "node_ids": route.nodes,
             "geometry": {
                 "type": "LineString",
                 "coordinates": [self.coordinates[node] for node in route.nodes],
@@ -174,19 +181,28 @@ def handle_get(replay: RouteReplay, target: str) -> tuple[HTTPStatus, dict]:
         return error.status, {"error": error.status.phrase, "message": str(error)}
 
 
-def serve_routes(replay: RouteReplay, port: int) -> None:
+def serve_routes(replay: RouteReplay, port: int, viewer: bytes | None = None) -> None:
     class RouteHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            status, data = handle_get(replay, self.path)
-            body = json.dumps(data, allow_nan=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if self.path == "/" and viewer is not None:
+                status, body, content_type = HTTPStatus.OK, viewer, "text/html"
+            else:
+                status, data = handle_get(replay, self.path)
+                body, content_type = json.dumps(data, allow_nan=False).encode("utf-8"), "application/json"
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type + "; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # Moving the time slider can cancel requests before they finish.
+                pass
 
     with ThreadingHTTPServer(("127.0.0.1", port), RouteHandler) as server:
-        print(f"Kurla replay API at http://127.0.0.1:{server.server_port}/api/v1/replay", flush=True)
+        path = "/" if viewer is not None else "/api/v1/replay"
+        print(f"Kurla replay at http://127.0.0.1:{server.server_port}{path}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -198,13 +214,23 @@ def main() -> None:
     parser.add_argument("--roads", type=Path, default=Path("data/kurla_osm_map.json"))
     parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
     parser.add_argument("--network-replay", type=Path, help="Optional replay with the pipe network")
+    parser.add_argument("--viewer", action="store_true", help="Serve the interactive route map at /")
+    parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"),
+                        help="Elevation raster for the viewer")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535.")
     try:
         replay = load_route_replay(args.roads, args.replay, args.network_replay)
-        serve_routes(replay, args.port)
+        viewer = None
+        if args.viewer:
+            data = map_data(args.elevation, args.replay, args.network_replay, args.roads)
+            data["live_routes"] = True
+            if all(node in replay.graph.positions for node in DEMO_ROUTE):
+                data["route_example"] = DEMO_ROUTE
+            viewer = render_map_html(data).encode("utf-8")
+        serve_routes(replay, args.port, viewer)
     except (OSError, ValueError, RasterioError) as error:
         parser.error(str(error))
 

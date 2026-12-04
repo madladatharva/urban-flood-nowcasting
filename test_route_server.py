@@ -34,6 +34,7 @@ class RouteAPITests(unittest.TestCase):
         self.assertEqual(body["alternative"]["distance_m"], 80)
         self.assertEqual(body["alternative"]["geometry"]["coordinates"],
                          [(72.88, 19.06), (72.88, 19.07), (72.89, 19.06)])
+        self.assertEqual(body["alternative"]["node_ids"], (1, 3, 2))
 
     def test_no_screened_route_is_a_success_with_a_null_alternative(self):
         status, body = self.request(scenario="network")
@@ -60,6 +61,7 @@ class RouteAPITests(unittest.TestCase):
         status, body = handle_get(self.replay, "/api/v1/nodes")
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual([node["id"] for node in body["nodes"]], [1, 2, 3, 4])
+        self.assertEqual(body["nodes"][2]["grid_point"], (0, 1))
 
 
 if __name__ == "__main__":

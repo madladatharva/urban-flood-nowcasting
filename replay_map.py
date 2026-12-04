@@ -18,6 +18,7 @@ from roads import read_osm, road_layer
 from routing import build_road_graph, route_comparison
 
 TEMPLATE = Path(__file__).with_name("replay_map.template.html")
+ROUTE_PICKER = Path(__file__).with_name("replay_route_picker.js")
 
 
 def _timestamp(tags: dict[str, str], key: str) -> datetime:
@@ -168,6 +169,13 @@ def map_data(
     return data
 
 
+def render_map_html(data: dict) -> str:
+    template = TEMPLATE.read_text(encoding="utf-8")
+    script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
+    encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
+    return template.replace("__ROUTE_PICKER_JS__", script, 1).replace("__REPLAY_DATA__", encoded, 1)
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
@@ -186,16 +194,14 @@ def main() -> None:
     elif args.compare_replay:
         default_output = "kurla_drainage_comparison.html"
     output_path = args.output or Path("outputs", default_output)
-    protected = (args.elevation, args.replay, args.compare_replay, args.roads, TEMPLATE)
+    protected = (args.elevation, args.replay, args.compare_replay, args.roads, TEMPLATE, ROUTE_PICKER)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
         data = map_data(args.elevation, args.replay, args.compare_replay, args.roads,
                         tuple(args.route) if args.route else None)
-        template = TEMPLATE.read_text(encoding="utf-8")
-        encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(template.replace("__REPLAY_DATA__", encoded, 1), encoding="utf-8")
+        output_path.write_text(render_map_html(data), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
     print(f"Open {output_path} in a browser to view the replay.")

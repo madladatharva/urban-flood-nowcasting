@@ -72,6 +72,9 @@
     .road-line.shortest { border-top: 3px dashed #10416e; }
     .road-line.alternative { border-top: 3px solid #882c82; }
     #route-panel { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .picker-buttons { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 6px; }
+    .picker-buttons button[aria-pressed="true"] { background: #193242; outline: 2px solid #8bc6db; outline-offset: 1px; }
+    .picker-buttons button:disabled { opacity: .55; cursor: default; }
     [hidden] { display: none !important; }
     footer { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--line); }
     a { color: #124f73; text-underline-offset: 2px; }
@@ -136,13 +139,21 @@
         </section>
         <section>
           <div id="route-panel" hidden>
-            <h2>Demo trip · A to B</h2>
+            <h2 id="route-title">Demo trip · A to B</h2>
+            <div id="route-picker" hidden>
+              <div class="picker-buttons">
+                <button id="pick-start" type="button" aria-pressed="false" disabled>Pick start</button>
+                <button id="pick-end" type="button" aria-pressed="false" disabled>Pick end</button>
+                <button id="clear-route" type="button" disabled>Clear</button>
+              </div>
+              <p class="cell" id="picker-guidance" aria-live="polite"></p>
+            </div>
             <label class="scenario"><input id="show-routes" type="checkbox" checked>Show routes</label>
             <dl class="cell">
               <div><dt>Shortest mapped route</dt><dd id="shortest-route"></dd></div>
               <div><dt>Avoids flagged cells</dt><dd id="alternative-route"></dd></div>
             </dl>
-            <p class="cell" id="route-status"></p>
+            <p class="cell" id="route-status" aria-live="polite"></p>
             <ul class="cell" id="route-legend">
               <li><span class="road-line shortest"></span>Shortest mapped route</li>
               <li><span class="road-line alternative"></span>Route avoiding flagged cells</li>
@@ -183,6 +194,7 @@
     </footer>
   </main>
   <script id="replay-data" type="application/json">__REPLAY_DATA__</script>
+  <script>__ROUTE_PICKER_JS__</script>
   <script>
     const data = JSON.parse(document.getElementById("replay-data").textContent);
     const id = name => document.getElementById(name);
@@ -193,6 +205,7 @@
     const withInlets = id("with-inlets");
     const showRoads = id("show-roads");
     const showRoutes = id("show-routes");
+    const picker = data.live_routes ? createRoutePicker(draw) : null;
     const width = map.width / data.columns;
     const height = map.height / data.rows;
     const levels = [
@@ -262,9 +275,13 @@
         ? "Map snapshot: " + data.roads.snapshot.slice(0, 10) + "."
         : "Road geometry reflects the map at download time.";
     }
-    if (data.routes) {
+    if (data.routes || picker) {
       id("route-panel").hidden = false;
-      id("shortest-route").textContent = litres.format(data.routes.shortest.metres) + " m";
+    }
+    if (picker) {
+      id("route-title").textContent = "Route comparison · A to B";
+      id("route-picker").hidden = false;
+      map.setAttribute("aria-label", "Depth grid. Use arrow keys to move and Enter to pick a road node.");
     }
 
     function canvasScale() {
@@ -343,14 +360,31 @@
       context.lineCap = "butt";
     }
 
-    function drawRoutes(frameIndex, comparing) {
-      const route = data.routes.scenarios[Number(comparing)][frameIndex];
+    function labelEndpoint(point, name) {
+      const x = point[0] * width;
+      const y = point[1] * height;
+      context.beginPath();
+      context.arc(x, y, 15, 0, 2 * Math.PI);
+      context.fillStyle = "#193242";
+      context.fill();
+      context.lineWidth = 2;
+      context.strokeStyle = "#fff";
+      context.stroke();
+      context.fillStyle = "#fff";
+      context.font = "bold 16px system-ui";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(name, x, y);
+    }
+
+    function drawRoutePair(shortest, route, shortestUnassessed) {
       const alternative = route.alternative;
+      id("shortest-route").textContent = litres.format(shortest.metres) + " m";
       id("alternative-route").textContent = alternative ? litres.format(alternative.metres) + " m" : "Unavailable";
       let status = "Both options follow the same path at this time.";
       if (!alternative) status = "No route meets the screening rules inside this study area.";
       else if (route.shortest_flagged) status = "The shortest route crosses flagged cells.";
-      else if (data.routes.shortest_unassessed) status = "The shortest route crosses a separate level with unknown depth.";
+      else if (shortestUnassessed) status = "The shortest route crosses a separate level with unknown depth.";
       else if (!route.same_path) status = "The paths differ under the screening rules at this time.";
       id("route-status").textContent = status;
       if (!showRoutes.checked) {
@@ -358,24 +392,40 @@
         return;
       }
       id("route-legend").hidden = false;
-      const shortest = data.routes.shortest;
       if (!route.same_path) traceRoute(shortest, "#10416e", [12, 7], 7);
       if (alternative) traceRoute(alternative, "#882c82", [], 6);
-      for (const [point, name] of [[shortest.points[0], "A"], [shortest.points.at(-1), "B"]]) {
-        const x = point[0] * width;
-        const y = point[1] * height;
+      labelEndpoint(shortest.points[0], "A");
+      labelEndpoint(shortest.points.at(-1), "B");
+    }
+
+    function drawLiveRoutes(frame, comparing) {
+      const state = picker.state;
+      picker.refresh(frame.time, comparing ? "network" : "baseline");
+      for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
+        id(buttonId).disabled = !state.ready;
+        id(buttonId).setAttribute("aria-pressed", state.picking === endpoint);
+      }
+      id("clear-route").disabled = !state.ready || (state.start === null && state.end === null && !state.picking);
+      id("picker-guidance").textContent = state.guidance;
+      if (state.picking) {
         context.beginPath();
-        context.arc(x, y, 15, 0, 2 * Math.PI);
+        for (const node of state.nodes.values()) {
+          const [x, y] = node.grid_point;
+          context.moveTo(x * width + 4, y * height);
+          context.arc(x * width, y * height, 4, 0, 2 * Math.PI);
+        }
         context.fillStyle = "#193242";
         context.fill();
-        context.lineWidth = 2;
-        context.strokeStyle = "#fff";
-        context.stroke();
-        context.fillStyle = "#fff";
-        context.font = "bold 16px system-ui";
-        context.textAlign = "center";
-        context.textBaseline = "middle";
-        context.fillText(name, x, y);
+      }
+      if (state.result) {
+        drawRoutePair(state.result.shortest, state.result, state.result.shortest_unassessed);
+      } else {
+        id("shortest-route").textContent = id("alternative-route").textContent = "—";
+        id("route-status").textContent = state.status;
+        id("route-legend").hidden = true;
+        for (const [node, label] of [[state.start, "A"], [state.end, "B"]]) {
+          if (node !== null) labelEndpoint(state.nodes.get(node).grid_point, label);
+        }
       }
     }
 
@@ -444,7 +494,11 @@
       context.lineWidth = 2;
       context.strokeRect(x + 3, y + 3, width - 6, height - 6);
 
-      if (data.routes) drawRoutes(frameIndex, comparing);
+      if (picker) drawLiveRoutes(frame, comparing);
+      else if (data.routes) {
+        const route = data.routes.scenarios[Number(comparing)][frameIndex];
+        drawRoutePair(data.routes.shortest, route, data.routes.shortest_unassessed);
+      }
 
       id("current-time").textContent = time(frame.time) + " IST";
       id("interval").textContent = time(intervalStart) + "–" + time(frame.time) + " · Interval " + (frameIndex + 1) + " of " + data.frames.length;
@@ -500,14 +554,34 @@
     withInlets.addEventListener("change", draw);
     showRoads.addEventListener("change", draw);
     showRoutes.addEventListener("change", draw);
+    if (picker) {
+      for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
+        id(buttonId).addEventListener("click", () => {
+          picker.begin(endpoint);
+          if (picker.state.picking) map.focus();
+        });
+      }
+      id("clear-route").addEventListener("click", picker.clear);
+    }
     map.addEventListener("click", event => {
       const bounds = map.getBoundingClientRect();
-      const column = Math.min(data.columns - 1, Math.floor((event.clientX - bounds.left) / bounds.width * data.columns));
-      const row = Math.min(data.rows - 1, Math.floor((event.clientY - bounds.top) / bounds.height * data.rows));
+      const x = (event.clientX - bounds.left) / bounds.width * data.columns;
+      const y = (event.clientY - bounds.top) / bounds.height * data.rows;
+      if (picker?.state.picking) {
+        picker.select(x, y);
+        return;
+      }
+      const column = Math.min(data.columns - 1, Math.floor(x));
+      const row = Math.min(data.rows - 1, Math.floor(y));
       selected = row * data.columns + column;
       draw();
     });
     map.addEventListener("keydown", event => {
+      if (picker?.state.picking && event.key === "Enter") {
+        event.preventDefault();
+        picker.select(selected % data.columns + 0.5, Math.floor(selected / data.columns) + 0.5);
+        return;
+      }
       const offsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
       const offset = offsets[event.key];
       if (!offset) return;
@@ -518,6 +592,7 @@
       draw();
     });
     draw();
+    if (picker) picker.load(data.route_example);
   </script>
 </body>
 </html>

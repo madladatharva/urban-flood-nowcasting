@@ -104,4 +104,6 @@ curl 'http://127.0.0.1:8000/api/v1/routes?start=7380517077&end=13394483489&time=
 
 The response includes the shortest route and the screened alternative as GeoJSON lines with distances in metres. When the two nodes are connected but no route passes the screen, `alternative` is `null`. The default scenario is `baseline`. Request one of the listed times with a UTC offset or `Z`. Stop the local server with Ctrl+C.
 
+Add `--viewer` to the server command and open [the map on localhost](http://127.0.0.1:8000/) to select your own trip. Choose **Pick start** and **Pick end** and select the corresponding dots on the map. You can move from cell to cell with the arrow keys and select a nearby road node with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
