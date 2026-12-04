@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kurla flood replay</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f4ee;
+      --ink: #172a33;
+      --muted: #4f626b;
+      --line: #cbd2d0;
+      --action: #145b87;
+      --white: #fbfcf9;
+      font: 16px/1.45 system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); }
+    main { width: min(1100px, 100% - 40px); margin: 0 auto; padding: 28px 0 24px; }
+    header { margin-bottom: 24px; }
+    .eyebrow { margin: 0 0 6px; font-size: .82rem; font-weight: 650; color: var(--muted); }
+    h1 { font: 500 clamp(2.1rem, 5vw, 3.4rem)/1.04 Georgia, serif; margin: 0 0 10px; }
+    h2 { font-size: 1rem; margin: 0 0 12px; }
+    p { margin: 0; }
+    .note { color: var(--muted); font-size: .9rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+    figure { margin: 0; }
+    .map { position: relative; border: 1px solid var(--line); background: var(--white); }
+    canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
+    canvas:focus-visible, button:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 3px solid var(--action);
+      outline-offset: 3px;
+    }
+    .north, .scale {
+      position: absolute; padding: 5px 7px; background: var(--white); color: var(--ink);
+      font-size: .75rem; font-weight: 650; pointer-events: none;
+    }
+    .north { top: 12px; right: 12px; text-align: center; }
+    .scale { bottom: 12px; left: 12px; padding-top: 10px; }
+    .scale::before {
+      content: ""; position: absolute; left: 7px; right: 7px; top: 6px;
+      height: 4px; border: 1px solid var(--ink); border-top: 0;
+    }
+    figcaption { margin-top: 9px; }
+    aside { background: var(--white); border: 1px solid var(--line); padding: 18px; }
+    section + section { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+    .time { color: var(--action); font-size: 1.55rem; font-weight: 720; font-variant-numeric: tabular-nums; }
+    .controls { display: flex; gap: 12px; margin: 10px 0 5px; align-items: center; }
+    button {
+      min-width: 62px; border: 1px solid var(--action); border-radius: 4px; padding: 7px 9px;
+      background: var(--action); color: #fff; font: 650 .82rem system-ui, sans-serif; cursor: pointer;
+    }
+    button:hover { background: #104e74; }
+    input[type=range] { min-width: 0; flex: 1; accent-color: var(--action); cursor: pointer; }
+    .range-ends { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); }
+    dl { margin: 0; font-size: .86rem; }
+    dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; }
+    dt { color: var(--muted); }
+    dd { margin: 0; text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .cell { font-size: .78rem; color: var(--muted); margin-top: 7px; }
+    ul { padding: 0; margin: 0; list-style: none; display: grid; gap: 5px; font-size: .82rem; }
+    li { display: flex; align-items: center; gap: 8px; }
+    .swatch { display: inline-block; width: 18px; height: 11px; border: 1px solid #435b6860; }
+    footer { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--line); }
+    a { color: #124f73; text-underline-offset: 2px; }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; gap: 14px; }
+      main { width: calc(100% - 26px); padding-top: 19px; }
+      header { margin-bottom: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Urban Flood Nowcasting · Historical replay</p>
+      <h1>Kurla flood replay</h1>
+      <p id="event-date"></p>
+      <p class="note">Simulated depths using satellite rainfall and real elevation. The replay has no drains and needs local validation.</p>
+    </header>
+    <div class="layout">
+      <figure>
+        <div class="map">
+          <canvas id="map" width="900" height="900" tabindex="0"
+                  aria-label="Depth grid. Use arrow keys to select a neighbouring cell."
+                  aria-describedby="map-caption"></canvas>
+          <span class="north" aria-hidden="true">↑<br>N</span>
+          <span class="scale" id="map-scale"></span>
+        </div>
+        <figcaption class="note" id="map-caption">
+          Select a cell to inspect its depth and elevation. The background shows terrain elevation.
+        </figcaption>
+      </figure>
+      <aside aria-label="Replay controls and readings">
+        <section>
+          <h2 id="timeline-title">Replay time</h2>
+          <output class="time" id="current-time" for="timeline"></output>
+          <p class="note" id="interval"></p>
+          <div class="controls">
+            <button id="play" type="button">Play</button>
+            <input id="timeline" type="range" min="0" value="0" step="1"
+                   aria-labelledby="timeline-title">
+          </div>
+          <div class="range-ends"><span id="first-time"></span><span id="last-time"></span></div>
+        </section>
+        <section>
+          <h2>Current interval</h2>
+          <dl>
+            <div><dt>Satellite rainfall</dt><dd id="rain"></dd></div>
+            <div><dt>Deepest modelled cell</dt><dd id="peak"></dd></div>
+          </dl>
+        </section>
+        <section>
+          <h2>Depth legend</h2>
+          <ul id="legend"></ul>
+        </section>
+        <section>
+          <h2>Selected cell</h2>
+          <div aria-live="polite">
+            <dl>
+              <div><dt>Modelled depth</dt><dd id="cell-depth"></dd></div>
+              <div><dt>Elevation</dt><dd id="cell-elevation"></dd></div>
+            </dl>
+            <p class="cell" id="cell-location"></p>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <footer class="note">
+      Data: <a href="https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html">NASA GPM IMERG via NOAA</a>
+      and <a href="https://registry.opendata.aws/copernicus-dem/">Copernicus DEM GLO-30</a>.
+      Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
+      2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+    </footer>
+  </main>
+  <script id="replay-data" type="application/json">__REPLAY_DATA__</script>
+  <script>
+    const data = JSON.parse(document.getElementById("replay-data").textContent);
+    const id = name => document.getElementById(name);
+    const map = id("map");
+    const context = map.getContext("2d");
+    const slider = id("timeline");
+    const play = id("play");
+    const width = map.width / data.columns;
+    const height = map.height / data.rows;
+    const levels = [
+      { min: 0, color: "#d9d9c9", label: "Below 0.1 cm (terrain)" },
+      { min: 0.1, color: "#a7d8e0", label: "0.1–<2 cm" },
+      { min: 2, color: "#5db9cf", label: "2–<5 cm" },
+      { min: 5, color: "#348eae", label: "5–<10 cm" },
+      { min: 10, color: "#1d628e", label: "10–<20 cm" },
+      { min: 20, color: "#174367", label: "20 cm or more" },
+    ];
+    const clock = new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Kolkata",
+    });
+    const calendar = new Intl.DateTimeFormat("en-GB", {
+      day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata",
+    });
+    const time = timestamp => clock.format(new Date(timestamp));
+    const minimum = Math.min(...data.elevation_m);
+    const span = Math.max(...data.elevation_m) - minimum || 1;
+    const lastFrame = data.frames.length - 1;
+    const startDate = calendar.format(new Date(data.start));
+    const endDate = calendar.format(new Date(data.frames[lastFrame].time));
+    const scale = id("map-scale");
+    const scaleMeters = 5 * data.cell_size_m;
+    let selected = data.frames[0].depth_cm.indexOf(Math.max(...data.frames[0].depth_cm));
+    let timer = null;
+
+    canvasScale();
+    new ResizeObserver(canvasScale).observe(map);
+    id("event-date").textContent = startDate === endDate
+      ? startDate + " · " + time(data.start) + "–" + time(data.frames[lastFrame].time) + " IST"
+      : startDate + " " + time(data.start) + " – " + endDate + " " + time(data.frames[lastFrame].time) + " IST";
+    slider.max = lastFrame;
+    id("first-time").textContent = time(data.frames[0].time);
+    id("last-time").textContent = time(data.frames[lastFrame].time);
+    for (const level of levels) {
+      const entry = document.createElement("li");
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      swatch.style.backgroundColor = level.color;
+      entry.append(swatch, level.label);
+      id("legend").appendChild(entry);
+    }
+
+    function canvasScale() {
+      scale.style.width = (map.clientWidth * 5 / data.columns + 14) + "px";
+      scale.textContent = scaleMeters + " m";
+    }
+
+    function cellColour(depth, index) {
+      for (let i = levels.length - 1; i > 0; i--) {
+        if (depth >= levels[i].min) return levels[i].color;
+      }
+      const shade = Math.round(22 * (data.elevation_m[index] - minimum) / span);
+      return "rgb(" + (198 + shade) + "," + (202 + shade) + "," + (185 + shade) + ")";
+    }
+
+    function draw() {
+      const frameIndex = Number(slider.value);
+      const frame = data.frames[frameIndex];
+      const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
+      frame.depth_cm.forEach((depth, index) => {
+        context.fillStyle = cellColour(depth, index);
+        context.fillRect(index % data.columns * width, Math.floor(index / data.columns) * height, width, height);
+      });
+      context.strokeStyle = "#1d363544";
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let column = 5; column < data.columns; column += 5) {
+        context.moveTo(column * width, 0);
+        context.lineTo(column * width, map.height);
+      }
+      for (let row = 5; row < data.rows; row += 5) {
+        context.moveTo(0, row * height);
+        context.lineTo(map.width, row * height);
+      }
+      context.stroke();
+
+      const x = selected % data.columns * width;
+      const y = Math.floor(selected / data.columns) * height;
+      context.strokeStyle = "#122939";
+      context.lineWidth = 5;
+      context.strokeRect(x + 3, y + 3, width - 6, height - 6);
+      context.strokeStyle = "#fff";
+      context.lineWidth = 2;
+      context.strokeRect(x + 3, y + 3, width - 6, height - 6);
+
+      id("current-time").textContent = time(frame.time) + " IST";
+      id("interval").textContent = time(intervalStart) + "–" + time(frame.time) + " · Interval " + (frameIndex + 1) + " of " + data.frames.length;
+      slider.setAttribute("aria-valuetext", calendar.format(new Date(frame.time)) + " " + time(frame.time) + " IST");
+      id("rain").textContent = frame.rain_mm.toFixed(2) + " mm";
+      id("peak").textContent = Math.max(...frame.depth_cm).toFixed(2) + " cm";
+      id("cell-depth").textContent = frame.depth_cm[selected].toFixed(2) + " cm";
+      id("cell-elevation").textContent = data.elevation_m[selected].toFixed(1) + " m";
+      const [lat, lon] = data.coordinates[selected];
+      id("cell-location").textContent = lat.toFixed(5) + "° N · " + lon.toFixed(5) + "° E";
+    }
+
+    function pause() {
+      window.clearInterval(timer);
+      timer = null;
+      play.textContent = "Play";
+    }
+
+    play.addEventListener("click", () => {
+      if (timer !== null) {
+        pause();
+        return;
+      }
+      if (Number(slider.value) === lastFrame) {
+        slider.value = 0;
+        draw();
+      }
+      play.textContent = "Pause";
+      timer = window.setInterval(() => {
+        slider.value = Number(slider.value) + 1;
+        draw();
+        if (Number(slider.value) === lastFrame) pause();
+      }, 850);
+    });
+    slider.addEventListener("input", () => {
+      pause();
+      draw();
+    });
+    map.addEventListener("click", event => {
+      const bounds = map.getBoundingClientRect();
+      const column = Math.min(data.columns - 1, Math.floor((event.clientX - bounds.left) / bounds.width * data.columns));
+      const row = Math.min(data.rows - 1, Math.floor((event.clientY - bounds.top) / bounds.height * data.rows));
+      selected = row * data.columns + column;
+      draw();
+    });
+    map.addEventListener("keydown", event => {
+      const offsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+      const offset = offsets[event.key];
+      if (!offset) return;
+      event.preventDefault();
+      const row = Math.max(0, Math.min(data.rows - 1, Math.floor(selected / data.columns) + offset[0]));
+      const column = Math.max(0, Math.min(data.columns - 1, selected % data.columns + offset[1]));
+      selected = row * data.columns + column;
+      draw();
+    });
+    draw();
+  </script>
+</body>
+</html>

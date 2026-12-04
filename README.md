@@ -43,4 +43,6 @@ curl --fail --location --globoff \
 
 The replay writes `outputs/kurla_replay_depth.tif` with six depth layers, one for the end of each 30-minute interval. NASA product DOI [10.5067/GPM/IMERG/3B-HH/07](https://doi.org/10.5067/GPM/IMERG/3B-HH/07).
 
+Run `.venv/bin/python replay_map.py` after the replay to export the offline viewer, then open `outputs/kurla_replay_map.html` in a browser. The slider selects a depth layer. Select a map cell to inspect its depth, elevation, and coordinates.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
