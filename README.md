@@ -88,4 +88,20 @@ Generate a route comparison for one demo trip between two OpenStreetMap road nod
 
 Open `outputs/kurla_route_comparison.html`. The shortest route minimizes mapped length. The alternative also excludes road edges that cross model cells at or above 10 cm, plus separate levels where the model cannot estimate road depth. Routes stay inside the study square and use shared road nodes, mapped one-way directions, and basic motor access tags. The demo does not apply turn restrictions, verified closures, or changing conditions over the duration of a trip.
 
+## Use the local routing API
+
+Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.
+
+```sh
+.venv/bin/python route_server.py --network-replay outputs/kurla_replay_network_depth.tif
+```
+
+`GET /api/v1/replay` lists the loaded scenarios and valid frame times. `GET /api/v1/nodes` gives eligible OpenStreetMap node IDs and their coordinates. To compare the demo trip at 05:00 IST, run this from a second terminal:
+
+```sh
+curl 'http://127.0.0.1:8000/api/v1/routes?start=7380517077&end=13394483489&time=2024-07-07T23:30:00Z&scenario=network'
+```
+
+The response includes the shortest route and the screened alternative as GeoJSON lines with distances in metres. When the two nodes are connected but no route passes the screen, `alternative` is `null`. The default scenario is `baseline`. Request one of the listed times with a UTC offset or `Z`. Stop the local server with Ctrl+C.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.

@@ -25,17 +25,22 @@ CELLS_PER_SIDE = 30
 DEFAULT_REPLAY_START = "2024-07-07T20:30:00Z"
 
 
-def load_study_elevations(source_path: Path):
-    """Read a 900 m square, resampled onto equal-area 30 m cells."""
+def study_grid_transform():
+    """Define the shared origin and cell size for the Kurla grid."""
     longitude, latitude = STUDY_CENTRE
     eastings, northings = transform("EPSG:4326", STUDY_CRS, [longitude], [latitude])
     half_width_m = CELL_SIZE_M * CELLS_PER_SIDE / 2
-    grid_transform = from_origin(
+    return from_origin(
         eastings[0] - half_width_m,
         northings[0] + half_width_m,
         CELL_SIZE_M,
         CELL_SIZE_M,
     )
+
+
+def load_study_elevations(source_path: Path):
+    """Read a 900 m square, resampled onto equal-area 30 m cells."""
+    grid_transform = study_grid_transform()
     with rasterio.open(source_path) as source:
         if source.count != 1 or source.crs is None:
             raise ValueError("Expected a single-band elevation raster with a coordinate system.")

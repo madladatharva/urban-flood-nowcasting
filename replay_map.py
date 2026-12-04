@@ -27,7 +27,7 @@ def _timestamp(tags: dict[str, str], key: str) -> datetime:
     return result
 
 
-def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
+def read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
     with rasterio.open(path) as replay:
         if (
             replay.crs is None
@@ -105,6 +105,20 @@ def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
         }
 
 
+def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
+    if baseline["inlets"] or not comparison["inlets"]:
+        raise ValueError("A comparison needs a baseline with no drains and a replay with inlets.")
+    if (
+        comparison["forcing"] != baseline["forcing"]
+        or comparison["start"] != baseline["start"]
+        or any(
+            first["rain_mm"] != second["rain_mm"]
+            for first, second in zip(baseline["frames"], comparison["frames"])
+        )
+    ):
+        raise ValueError("The baseline and comparison must use the same rainfall and times.")
+
+
 def map_data(
     elevation_path: Path,
     replay_path: Path,
@@ -113,7 +127,7 @@ def map_data(
     route_nodes: tuple[int, int] | None = None,
 ) -> dict:
     elevations, study_transform = load_study_elevations(elevation_path)
-    baseline = _read_replay(replay_path, elevations.shape, study_transform)
+    baseline = read_replay(replay_path, elevations.shape, study_transform)
     rows, columns = np.indices(elevations.shape)
     eastings, northings = xy(study_transform, rows.ravel(), columns.ravel())
     longitudes, latitudes = transform("EPSG:32643", "EPSG:4326", eastings, northings)
@@ -130,18 +144,8 @@ def map_data(
         "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
     }
     if comparison_path:
-        comparison = _read_replay(comparison_path, elevations.shape, study_transform)
-        if baseline["inlets"] or not comparison["inlets"]:
-            raise ValueError("A comparison needs a baseline with no drains and a replay with inlets.")
-        if (
-            comparison["forcing"] != baseline["forcing"]
-            or comparison["start"] != baseline["start"]
-            or any(
-                first["rain_mm"] != second["rain_mm"]
-                for first, second in zip(baseline["frames"], comparison["frames"])
-            )
-        ):
-            raise ValueError("The baseline and comparison must use the same rainfall and times.")
+        comparison = read_replay(comparison_path, elevations.shape, study_transform)
+        validate_replay_comparison(baseline, comparison)
         data["comparison"] = {
             key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
         }

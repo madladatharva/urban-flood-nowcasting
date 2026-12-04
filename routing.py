@@ -30,6 +30,12 @@ class Route:
     metres: float
 
 
+@dataclass(frozen=True)
+class ScreenedRoute:
+    alternative: Route | None
+    shortest_flagged: bool
+
+
 def _motor_direction(tags: dict) -> int | None:
     """Return 1 for forward, -1 for reverse, 0 for both, or None to exclude."""
     rules = ("motorcar", "motor_vehicle", "vehicle", "access")
@@ -116,6 +122,14 @@ def shortest_path(
     return None
 
 
+def screen_route(graph: RoadGraph, reference: Route, depth_cm: list[float]) -> ScreenedRoute:
+    blocked = {cell for cell, depth in enumerate(depth_cm) if depth >= FLAG_THRESHOLD_CM}
+    return ScreenedRoute(
+        shortest_path(graph, reference.nodes[0], reference.nodes[-1], blocked),
+        any(not edge.unassessed and blocked.intersection(edge.cells) for edge in reference.edges),
+    )
+
+
 def route_comparison(graph: RoadGraph, start: int, end: int, scenarios: list[list[dict]]) -> dict:
     if start == end:
         raise ValueError("Choose two distinct route endpoints.")
@@ -130,13 +144,12 @@ def route_comparison(graph: RoadGraph, start: int, end: int, scenarios: list[lis
         }
 
     def compare(frame: dict) -> dict:
-        blocked = {cell for cell, depth in enumerate(frame["depth_cm"]) if depth >= FLAG_THRESHOLD_CM}
-        alternative = shortest_path(graph, start, end, blocked)
+        screened = screen_route(graph, reference, frame["depth_cm"])
+        alternative = screened.alternative
         return {
             "alternative": display(alternative) if alternative is not None else None,
             "same_path": alternative == reference,
-            "shortest_flagged": any(not edge.unassessed and blocked.intersection(edge.cells)
-                                    for edge in reference.edges),
+            "shortest_flagged": screened.shortest_flagged,
         }
 
     return {
