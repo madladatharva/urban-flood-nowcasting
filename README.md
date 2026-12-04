@@ -8,6 +8,8 @@ See the [requirements checklist](docs/requirements.md) for the project scope and
 
 Run `python3 simulation.py` from this directory. The script uses standard Python and synthetic rainfall to compare two storms on one street. It reports how much water enters, drains, and remains during each interval, along with the average depth in a fixed pool.
 
-The model starts dry, assumes all rain runs into the pool, and uses a fixed drain capacity. It treats the street as one storage area. A later model will represent water moving between locations.
+The street model starts dry, assumes all rain runs into the pool, and uses a fixed drain capacity.
+
+Run `python3 terrain.py` to see water move between two neighbouring areas at different elevations. This separate example assumes level ground within each cell and instant redistribution between them wherever water is available. It estimates how the water is shared, without calculating travel time or including drains.
 
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
