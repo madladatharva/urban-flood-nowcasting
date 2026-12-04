@@ -4,14 +4,20 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 
+from storm_network import DrainageNetwork
+
 
 @dataclass(frozen=True)
 class GridStep:
+    """Water account for one step. Stored water is split between surface and junctions."""
+
     elapsed_minutes: float
     rain_l: float
     drained_l: float
     stored_l: float
     depth_cm: tuple[tuple[float, ...], ...]
+    network_stored_l: float = 0.0
+    overflow_l: float = 0.0
 
 
 def _route_water(
@@ -57,6 +63,7 @@ def simulate_grid(
     cell_area_m2: float,
     step_minutes: float,
     drain_capacity_lph: Sequence[Sequence[float]] | None = None,
+    network: DrainageNetwork | None = None,
 ) -> list[GridStep]:
     """Start dry, apply uniform rain, route once, then drain during each step."""
     if not elevations_m or not elevations_m[0]:
@@ -72,6 +79,10 @@ def simulate_grid(
     if not isfinite(step_minutes) or step_minutes <= 0:
         raise ValueError("step_minutes must be finite and greater than zero")
 
+    if network is not None:
+        if drain_capacity_lph is not None:
+            raise ValueError("Choose either a drainage network or independent inlet sinks.")
+        network.validate(rows, columns)
     if drain_capacity_lph is None:
         drain_limits_l = [0.0] * len(ground_m)
     else:
@@ -95,6 +106,7 @@ def simulate_grid(
                 neighbours.append((cell, cell + columns))
 
     stored_l = [0.0] * len(ground_m)
+    junctions_l = [0.0] * len(network.junctions) if network is not None else []
     steps = []
     for step, rain_mm in enumerate(rainfall_mm_per_step, start=1):
         if not isfinite(rain_mm) or rain_mm < 0:
@@ -102,8 +114,17 @@ def simulate_grid(
         rain_per_cell_l = rain_mm * cell_area_m2
         available_l = [water + rain_per_cell_l for water in stored_l]
         routed_l = _route_water(available_l, ground_m, neighbours, cell_area_m2)
-        drained_l = [min(water, limit) for water, limit in zip(routed_l, drain_limits_l)]
-        stored_l = [water - drained for water, drained in zip(routed_l, drained_l)]
+        if network is not None:
+            drainage = network.step(routed_l, junctions_l, columns=columns, step_minutes=step_minutes)
+            stored_l = drainage.surface_l
+            junctions_l = drainage.junctions_l
+            outflow_l = drainage.outfall_l
+            overflow_l = drainage.overflow_l
+        else:
+            drained_l = [min(water, limit) for water, limit in zip(routed_l, drain_limits_l)]
+            stored_l = [water - drained for water, drained in zip(routed_l, drained_l)]
+            outflow_l = sum(drained_l)
+            overflow_l = 0.0
         depths_cm = tuple(
             tuple(water / cell_area_m2 / 10 for water in stored_l[start:start + columns])
             for start in range(0, len(stored_l), columns)
@@ -111,9 +132,11 @@ def simulate_grid(
         steps.append(GridStep(
             elapsed_minutes=step * step_minutes,
             rain_l=rain_per_cell_l * len(ground_m),
-            drained_l=sum(drained_l),
+            drained_l=outflow_l,
             stored_l=sum(stored_l),
             depth_cm=depths_cm,
+            network_stored_l=sum(junctions_l),
+            overflow_l=overflow_l,
         ))
     return steps
 

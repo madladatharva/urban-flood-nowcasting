@@ -109,7 +109,7 @@
           </div>
           <div class="range-ends"><span id="first-time"></span><span id="last-time"></span></div>
           <div class="scenario" id="scenario-control" hidden>
-            <label><input id="with-inlets" type="checkbox">Use illustrative inlets</label>
+            <label><input id="with-inlets" type="checkbox"><span id="scenario-choice">Use illustrative inlets</span></label>
             <p class="note">Switches scenarios at the selected time.</p>
           </div>
         </section>
@@ -118,7 +118,9 @@
           <dl>
             <div><dt>Satellite rainfall</dt><dd id="rain"></dd></div>
             <div><dt>Deepest modelled cell</dt><dd id="peak"></dd></div>
-            <div id="drained-row" hidden><dt>Water removed by inlets</dt><dd id="drained"></dd></div>
+            <div id="drained-row" hidden><dt id="drained-label">Water removed by inlets</dt><dd id="drained"></dd></div>
+            <div id="network-storage-row" hidden><dt>Stored in junctions</dt><dd id="network-storage"></dd></div>
+            <div id="overflow-row" hidden><dt>Spilled back to surface</dt><dd id="overflow"></dd></div>
           </dl>
         </section>
         <section>
@@ -200,14 +202,20 @@
     }
     const inletKey = document.createElement("li");
     const inletSwatch = document.createElement("span");
+    const inletLabel = document.createTextNode("Illustrative inlet");
     inletSwatch.className = "swatch inlet-swatch";
-    inletKey.append(inletSwatch, "Illustrative inlet");
+    inletKey.append(inletSwatch, inletLabel);
     id("legend").appendChild(inletKey);
     if (data.comparison) {
       id("scenario-control").hidden = false;
-      id("scenario-note").textContent = "Both runs use the same satellite rainfall and terrain. Inlet locations and capacities are illustrative, and the depths need local validation.";
+      if (data.comparison.drainage_kind === "network") {
+        id("scenario-choice").textContent = "Use illustrative pipe network";
+        id("scenario-note").textContent = "Both runs use the same rainfall and terrain. The network layout and capacities are illustrative; the depths need local validation.";
+      } else {
+        id("scenario-note").textContent = "Both runs use the same satellite rainfall and terrain. Inlet locations and capacities are illustrative, and the depths need local validation.";
+      }
     } else if (data.inlets.length) {
-      id("scenario-note").textContent = "Simulated depths with illustrative inlets, satellite rainfall and real elevation. The depths need local validation.";
+      id("scenario-note").textContent = "Simulated depths with illustrative drainage, satellite rainfall and real elevation. The depths need local validation.";
     }
 
     function canvasScale() {
@@ -227,6 +235,7 @@
       const frameIndex = Number(slider.value);
       const comparing = Boolean(data.comparison && withInlets.checked);
       const scenario = comparing ? data.comparison : data;
+      const network = scenario.drainage_kind === "network";
       const frame = scenario.frames[frameIndex];
       const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
       frame.depth_cm.forEach((depth, index) => {
@@ -245,6 +254,22 @@
         context.lineTo(map.width, row * height);
       }
       context.stroke();
+
+      if (network) {
+        context.beginPath();
+        for (const pipe of scenario.pipes) {
+          if (pipe.target === null) continue;
+          const from = scenario.inlets[pipe.source];
+          const to = scenario.inlets[pipe.target];
+          context.moveTo((from.column + 0.5) * width, (from.row + 0.5) * height);
+          context.lineTo((to.column + 0.5) * width, (to.row + 0.5) * height);
+        }
+        context.strokeStyle = "#172a33";
+        context.lineWidth = 2.5;
+        context.setLineDash([8, 5]);
+        context.stroke();
+        context.setLineDash([]);
+      }
 
       for (const inlet of scenario.inlets) {
         context.beginPath();
@@ -271,8 +296,14 @@
       id("rain").textContent = frame.rain_mm.toFixed(2) + " mm";
       id("peak").textContent = Math.max(...frame.depth_cm).toFixed(2) + " cm";
       inletKey.hidden = !scenario.inlets.length;
+      inletLabel.textContent = network ? "Illustrative junction (dashed line: pipe)" : "Illustrative inlet";
       id("drained-row").hidden = !scenario.inlets.length;
+      id("drained-label").textContent = network ? "Discharged at outfall" : "Water removed by inlets";
       id("drained").textContent = litres.format(frame.drained_l) + " L";
+      id("network-storage-row").hidden = !network;
+      id("overflow-row").hidden = !network;
+      id("network-storage").textContent = litres.format(frame.network_stored_l) + " L";
+      id("overflow").textContent = litres.format(frame.overflow_l) + " L";
       id("cell-depth").textContent = frame.depth_cm[selected].toFixed(2) + " cm";
       id("change-row").hidden = !comparing;
       if (comparing) {

@@ -49,6 +49,19 @@ def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
             for inlet in inlets
         ):
             raise ValueError("The replay contains invalid inlet positions.")
+        drainage_kind = metadata.get("drainage_kind", "inlets" if inlets else "none")
+        pipes = json.loads(metadata.get("pipes", "[]"))
+        if not isinstance(pipes, list) or any(
+            not isinstance(pipe, dict)
+            or type(pipe.get("source")) is not int
+            or not 0 <= pipe["source"] < len(inlets)
+            or "target" not in pipe
+            or (pipe["target"] is not None and (
+                type(pipe["target"]) is not int or not 0 <= pipe["target"] < len(inlets)
+            ))
+            for pipe in pipes
+        ):
+            raise ValueError("The replay contains invalid pipe connections.")
         frames = []
         for band in replay.indexes:
             tags = replay.tags(band)
@@ -57,17 +70,22 @@ def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
                 raise ValueError(f"The timestamp on layer {band} does not match the expected interval.")
             rain_mm = float(tags.get("rainfall_mm", "nan"))
             drained_l = float(tags.get("drained_l", "nan" if inlets else "0"))
+            network_default = "nan" if drainage_kind == "network" else "0"
+            network_stored_l = float(tags.get("network_stored_l", network_default))
+            overflow_l = float(tags.get("overflow_l", network_default))
             depths_cm = replay.read(band, masked=True).filled(np.nan)
             if not isfinite(rain_mm) or rain_mm < 0:
                 raise ValueError(f"Layer {band} is missing a valid rainfall amount.")
-            if not isfinite(drained_l) or drained_l < 0:
-                raise ValueError(f"Layer {band} is missing a valid drained volume.")
+            if any(not isfinite(volume) or volume < 0 for volume in (drained_l, network_stored_l, overflow_l)):
+                raise ValueError(f"Layer {band} is missing a valid drainage volume.")
             if not np.isfinite(depths_cm).all() or (depths_cm < 0).any():
                 raise ValueError(f"Layer {band} contains missing or negative depths.")
             frames.append({
                 "time": time.isoformat(),
                 "rain_mm": rain_mm,
                 "drained_l": drained_l,
+                "network_stored_l": network_stored_l,
+                "overflow_l": overflow_l,
                 "depth_cm": depths_cm.astype("float64").round(3).ravel().tolist(),
             })
 
@@ -79,6 +97,8 @@ def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
                 )
             ],
             "inlets": inlets,
+            "pipes": pipes,
+            "drainage_kind": drainage_kind,
             "frames": frames,
         }
 
@@ -92,6 +112,8 @@ def map_data(elevation_path: Path, replay_path: Path, comparison_path: Path | No
     data = {
         "start": baseline["start"],
         "inlets": baseline["inlets"],
+        "pipes": baseline["pipes"],
+        "drainage_kind": baseline["drainage_kind"],
         "frames": baseline["frames"],
         "rows": elevations.shape[0],
         "columns": elevations.shape[1],
@@ -112,7 +134,9 @@ def map_data(elevation_path: Path, replay_path: Path, comparison_path: Path | No
             )
         ):
             raise ValueError("The baseline and comparison must use the same rainfall and times.")
-        data["comparison"] = {"inlets": comparison["inlets"], "frames": comparison["frames"]}
+        data["comparison"] = {
+            key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
+        }
     return data
 
 
@@ -120,7 +144,7 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
     parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
-    parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with illustrative inlets")
+    parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with drainage enabled")
     parser.add_argument("--output", type=Path, help="Path for the resulting offline map")
     args = parser.parse_args()
     output_path = args.output or Path(

@@ -53,6 +53,17 @@ To compare drainage against that baseline, place the [illustrative inlets](examp
 .venv/bin/python replay_map.py --compare-replay outputs/kurla_replay_drained_depth.tif
 ```
 
-Open `outputs/kurla_drainage_comparison.html` and toggle **Use illustrative inlets**. The example places inlets in three distinct cells where the baseline pooled water. Their coordinates and capacities are demonstration inputs. Each inlet removes up to the specified litres per second from its cell, limited by the water present. The model treats removal as an outflow and has no pipe network or backflow yet.
+Open `outputs/kurla_drainage_comparison.html` and toggle **Use illustrative inlets**. The example places inlets in three distinct cells where the baseline pooled water. Their coordinates and capacities are demonstration inputs. In this scenario, each inlet directly removes water from its cell, limited by its rate and the water present.
+
+For a shared bottleneck, run the [illustrative pipe network](examples/kurla_illustrative_network.json) and export its comparison:
+
+```sh
+.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv \
+  --network examples/kurla_illustrative_network.json
+.venv/bin/python replay_map.py --compare-replay outputs/kurla_replay_network_depth.tif \
+  --output outputs/kurla_network_comparison.html
+```
+
+Toggle **Use illustrative pipe network** in the exported map. Inlets feed one shared junction and an outlet beyond the study area. Each step admits surface water, moves it at most one pipe hop, and returns anything beyond a junction's storage limit to the surface. A pipe with a zero capacity is closed. This example uses assumed storage and capacity, and represents overflow without calculating pipe pressures or travel times.
 
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.

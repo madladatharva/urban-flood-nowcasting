@@ -1,0 +1,54 @@
+import unittest
+
+from grid import simulate_grid
+from storm_network import DrainageNetwork, Junction, Pipe
+
+
+class StormNetworkTests(unittest.TestCase):
+    def setUp(self):
+        self.network = DrainageNetwork(
+            (Junction("Inlet", 0, 0, 1, 10), Junction("Bottleneck", 0, 1, 0, 20)),
+            (Pipe(0, 1, 0.5), Pipe(1, None, 0.25)),
+        )
+
+    def test_pipe_arrival_waits_one_step_and_full_junctions_overflow(self):
+        first = self.network.step([100, 0], [0, 0], columns=2, step_minutes=1)
+        self.assertEqual(first.surface_l, [60, 10])
+        self.assertEqual(first.junctions_l, [10, 20])
+        self.assertEqual(first.outfall_l, 0)
+        self.assertEqual(first.overflow_l, 30)
+
+        second = self.network.step(first.surface_l, first.junctions_l, columns=2, step_minutes=1)
+        self.assertEqual(second.outfall_l, 15)
+        self.assertEqual(second.overflow_l, 45)
+        self.assertEqual(sum(second.surface_l) + sum(second.junctions_l) + second.outfall_l, 100)
+
+    def test_zero_capacity_pipe_keeps_water_upstream(self):
+        closed = DrainageNetwork(self.network.junctions, (Pipe(0, 1, 0), Pipe(1, None, 1)))
+        result = closed.step([100, 0], [0, 0], columns=2, step_minutes=1)
+        self.assertEqual(result.surface_l, [90, 0])
+        self.assertEqual(result.junctions_l, [10, 0])
+        self.assertEqual(result.outfall_l, 0)
+
+    def test_grid_accounts_for_surface_storage_junction_storage_and_outfall(self):
+        steps = simulate_grid(
+            ((0, 0),), (100, 100, 0, 0),
+            cell_area_m2=1, step_minutes=1, network=self.network,
+        )
+        previous_l = 0.0
+        for step in steps:
+            storage_l = step.stored_l + step.network_stored_l
+            self.assertAlmostEqual(previous_l + step.rain_l, storage_l + step.drained_l)
+            self.assertLessEqual(step.drained_l, 15)
+            previous_l = storage_l
+        self.assertGreater(sum(step.overflow_l for step in steps), 0)
+        self.assertGreater(sum(step.drained_l for step in steps), 0)
+
+    def test_rejects_two_pipes_leaving_one_junction(self):
+        ambiguous = DrainageNetwork(self.network.junctions, (Pipe(0, 1, 1), Pipe(0, None, 1)))
+        with self.assertRaisesRegex(ValueError, "one outgoing pipe"):
+            simulate_grid(((0, 0),), (1,), cell_area_m2=1, step_minutes=1, network=ambiguous)
+
+
+if __name__ == "__main__":
+    unittest.main()

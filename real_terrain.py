@@ -14,7 +14,7 @@ from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform
 
-from drainage import capacity_grid_lph, read_inlets
+from drainage import capacity_grid_lph, read_inlets, read_network
 from grid import simulate_grid
 from rainfall import STEP_MINUTES, read_imerg_replay
 
@@ -60,21 +60,26 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
     parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
-    parser.add_argument("--inlets", type=Path, help="CSV of inlet locations and assumed capacities")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--inlets", type=Path, help="CSV of independent inlet sinks")
+    modes.add_argument("--network", type=Path, help="JSON of junctions, pipes and an outfall")
     parser.add_argument("--start-utc", help=f"Replay start time (default: {DEFAULT_REPLAY_START})")
     parser.add_argument("--output", type=Path, help="Path for the resulting GeoTIFF")
     args = parser.parse_args()
     if args.start_utc and not args.rainfall:
         parser.error("--start-utc requires --rainfall.")
-    suffix = ("_replay" if args.rainfall else "") + ("_drained" if args.inlets else "")
+    suffix = ("_replay" if args.rainfall else "") + (
+        "_network" if args.network else "_drained" if args.inlets else ""
+    )
     output_path = args.output or Path(f"outputs/kurla{suffix}_depth.tif")
-    inputs = (args.elevation, args.rainfall, args.inlets)
+    inputs = (args.elevation, args.rainfall, args.inlets, args.network)
     if any(path and path.resolve() == output_path.resolve() for path in inputs):
         parser.error("The output path must differ from the input files.")
     if not args.elevation.is_file():
         parser.error(f"Elevation tile missing at {args.elevation}. See the README to download it.")
     replay = None
     inlets = []
+    network = None
     rain_mm_per_step = (12, 8, 0, 0, 0, 0)
     step_minutes = 15
     try:
@@ -93,6 +98,11 @@ def main() -> None:
                 inlets = read_inlets(
                     source, crs=STUDY_CRS, grid_transform=grid_transform, shape=elevations.shape
                 )
+        elif args.network:
+            with args.network.open(encoding="utf-8") as source:
+                network = read_network(
+                    source, crs=STUDY_CRS, grid_transform=grid_transform, shape=elevations.shape
+                )
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
 
@@ -102,10 +112,16 @@ def main() -> None:
         cell_area_m2=CELL_SIZE_M ** 2,
         step_minutes=step_minutes,
         drain_capacity_lph=capacity_grid_lph(inlets, elevations.shape) if inlets else None,
+        network=network,
     )
     final = steps[-1]
     output_steps = steps if replay else [final]
-    drainage_label = "illustrative inlet sinks" if inlets else "no drains"
+    drainage_kind = "network" if network else "inlets" if inlets else "none"
+    drainage_label = {
+        "network": "illustrative pipe network",
+        "inlets": "illustrative inlet sinks",
+        "none": "no drains",
+    }[drainage_kind]
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
         output_path,
@@ -123,7 +139,10 @@ def main() -> None:
             output.write(np.asarray(step.depth_cm, dtype="float32"), band)
             output.set_band_description(band, f"Simulated water depth after {step.elapsed_minutes:g} minutes")
             output.set_band_unit(band, "cm")
-            output.update_tags(band, drained_l=step.drained_l, stored_l=step.stored_l)
+            output.update_tags(
+                band, drained_l=step.drained_l, stored_l=step.stored_l,
+                network_stored_l=step.network_stored_l, overflow_l=step.overflow_l,
+            )
             if replay:
                 valid_time = replay.start_utc + timedelta(minutes=step.elapsed_minutes)
                 output.update_tags(
@@ -132,7 +151,9 @@ def main() -> None:
         output.update_tags(
             scenario=("historical satellite rainfall replay" if replay else "synthetic rainfall")
             + f"; closed boundary; {drainage_label}",
-            inlets=json.dumps([asdict(inlet) for inlet in inlets]),
+            drainage_kind=drainage_kind,
+            inlets=json.dumps([asdict(node) for node in (network.junctions if network else inlets)]),
+            pipes=json.dumps([asdict(pipe) for pipe in network.pipes] if network else []),
         )
         if replay:
             output.update_tags(
@@ -155,6 +176,10 @@ def main() -> None:
     )
     if inlets:
         print(f"{len(inlets)} illustrative inlets removed {sum(step.drained_l for step in steps):,.0f} L.")
+    if network:
+        print(f"Outfall discharged {sum(step.drained_l for step in steps):,.0f} L.")
+        print(f"Junctions returned {sum(step.overflow_l for step in steps):,.0f} L to the surface over the run.")
+        print(f"Water still stored in the network: {final.network_stored_l:,.0f} L.")
     print(f"Wrote simulated depth in centimetres to {output_path}")
 
 
