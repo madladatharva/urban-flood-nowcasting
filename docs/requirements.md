@@ -17,3 +17,13 @@ Open questions include radar and drainage data access, the availability of obser
 The minimum release covers **Mumbai**, **Pune (PMC)**, and **Pimpri-Chinchwad (PCMC)** as three selectable study areas. Use one shared pipeline with separate boundaries, rainfall inputs, terrain, drainage, road data, and validation for each area.
 
 For each area, the release must support a reproducible historical replay, a 0–3 hour nowcast, and the map and route comparison API. Show the modelled extent, input timestamp, and validation status. Use Kurla as the Mumbai pilot, add a pilot in Pune and one in PCMC, then expand towards municipal coverage as data and validation allow.
+
+### Historical flood cases
+
+| Area | Event and evidence |
+| --- | --- |
+| Mumbai | 2 July 2019, Mithi corridor in Kurla. IMD records waterlogging across Mumbai and evacuations in Kurla. Confirm a street observation and its time before scoring the replay. [IMD weather-event report](https://www.imdpune.gov.in/library/public/DWE-2019.pdf#page=86) |
+| Pune (PMC) | 25 July 2024, Sinhagad Road along the Mutha. IMD reports inundation and releases from Khadakwasla. PMC reports an observed river level at Tilak Bridge without a measurement time or vertical reference in the filing. [IMD monsoon report](https://www.imdpune.gov.in/Reports/Monsoon_Report/monsoon_report_2024.pdf#page=120) · [PMC filing, para. 26](https://www.greentribunal.gov.in/sites/default/files/news_updates/Affidavit%20in%20Reply%20by%20R-1%20in%20OA%20No.79-2024%20%28page%20nos.161-180%29.pdf#page=19) |
+| Pimpri-Chinchwad (PCMC) | 25 July 2024, Old Sangvi and Pimple Gurav along the Pavana and Mula. Contemporary reporting identifies flooded properties. Confirm exact locations and observation times before scoring. [Event reporting](https://indianexpress.com/article/cities/pune/five-dead-as-rains-pound-pune-districts-2192-relocated-9476038/) |
+
+Use upstream river inflow as well as local rainfall when replaying river overflow. For satellite flood extent, check that the overpass covers the study area at the relevant time and omit pixels with missing data or a quality exclusion. The tested Global Flood Monitoring scenes contain no observations in the Sinhagad Road and Old Sangvi study windows. The 06:32:58 IST scene on 2 July 2019 covers Kurla and has zero flood detections in the pilot, so it cannot establish where streets flooded. [Product manual](https://extwiki.eodc.eu/gfm_assets/gfm4.0_pum_2025.pdf#page=12) · [Pune and PCMC sample](https://data.eodc.eu/collections/GFM_LAYERS/flood_extent/AS020M/2024/07/25/ENSEMBLE_FLOOD_20240725T004655_VV_AS020M_E021N018T3.tif) · [Kurla scene](https://data.eodc.eu/collections/GFM_ARCHIVE/flood_extent/AS020M/2019/07/02/ENSEMBLE_FLOOD_20190702T010258_VV_AS020M_E018N018T3.tif)
