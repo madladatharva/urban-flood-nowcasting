@@ -30,4 +30,17 @@ curl --fail --location \
 
 Elevation source: Copernicus DEM GLO-30, 2021 release via AWS, tile N19 E072. [Licence and attribution terms](https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf#page=15). Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
 
+## Replay a Mumbai storm
+
+The sample replays 02:00–05:00 IST on 8 July 2024. It uses a single 0.1° cell of [NASA GPM IMERG Final V07 via NOAA](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html), at 19.05° N, 72.85° E. Each rate in mm/hour is multiplied by half an hour to get the amount applied to every terrain cell. These are satellite estimates for a broad area. The replay uses a closed boundary and no drains, and needs local observations before its depths can be validated.
+
+```sh
+curl --fail --location --globoff \
+  'https://erddap.aoml.noaa.gov/hdb/erddap/griddap/precipitation_2024_v07.csv?precipitation[(2024-07-07T20:30:00Z):1:(2024-07-07T23:00:00Z)][(19.05)][(72.85)]' \
+  --output data/kurla_imerg_2024-07-08.csv
+.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv
+```
+
+The replay writes `outputs/kurla_replay_depth.tif` with six depth layers, one for the end of each 30-minute interval. NASA product DOI [10.5067/GPM/IMERG/3B-HH/07](https://doi.org/10.5067/GPM/IMERG/3B-HH/07).
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.

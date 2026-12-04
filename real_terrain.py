@@ -1,6 +1,7 @@
 """Run the grid prototype on a Copernicus elevation crop near Kurla, Mumbai."""
 
 from argparse import ArgumentParser
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -12,11 +13,13 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform
 
 from grid import simulate_grid
+from rainfall import STEP_MINUTES, read_imerg_replay
 
 STUDY_CENTRE = (72.8825, 19.0630)  # Longitude, latitude
 STUDY_CRS = "EPSG:32643"  # WGS 84 / UTM zone 43N, in metres
 CELL_SIZE_M = 30
 CELLS_PER_SIDE = 30
+DEFAULT_REPLAY_START = "2024-07-07T20:30:00Z"
 
 
 def load_study_elevations(source_path: Path):
@@ -53,46 +56,90 @@ def load_study_elevations(source_path: Path):
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
-    parser.add_argument("--output", type=Path, default=Path("outputs/kurla_depth.tif"))
+    parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
+    parser.add_argument("--start-utc", help=f"Replay start time (default: {DEFAULT_REPLAY_START})")
+    parser.add_argument("--output", type=Path, help="Path for the resulting GeoTIFF")
     args = parser.parse_args()
-    if args.elevation.resolve() == args.output.resolve():
-        parser.error("The output path must differ from the input elevation tile.")
+    if args.start_utc and not args.rainfall:
+        parser.error("--start-utc requires --rainfall.")
+    output_path = args.output or Path(
+        "outputs/kurla_replay_depth.tif" if args.rainfall else "outputs/kurla_depth.tif"
+    )
+    inputs = (args.elevation, args.rainfall)
+    if any(path and path.resolve() == output_path.resolve() for path in inputs):
+        parser.error("The output path must differ from the input files.")
     if not args.elevation.is_file():
         parser.error(f"Elevation tile missing at {args.elevation}. See the README to download it.")
+    replay = None
+    rain_mm_per_step = (12, 8, 0, 0, 0, 0)
+    step_minutes = 15
     try:
+        if args.rainfall:
+            start = datetime.fromisoformat(args.start_utc or DEFAULT_REPLAY_START)
+            with args.rainfall.open(newline="", encoding="utf-8") as source:
+                replay = read_imerg_replay(source, start)
+            longitude, latitude = STUDY_CENTRE
+            if abs(replay.latitude - latitude) > 0.05 or abs(replay.longitude - longitude) > 0.05:
+                raise ValueError("The selected IMERG cell does not cover the centre of the Kurla study area.")
+            rain_mm_per_step = replay.depths_mm
+            step_minutes = STEP_MINUTES
         elevations, grid_transform = load_study_elevations(args.elevation)
-    except (RasterioError, ValueError) as error:
+    except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
 
     steps = simulate_grid(
         elevations.tolist(),
-        (12, 8, 0, 0, 0, 0),
+        rain_mm_per_step,
         cell_area_m2=CELL_SIZE_M ** 2,
-        step_minutes=15,
+        step_minutes=step_minutes,
     )
     final = steps[-1]
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    output_steps = steps if replay else [final]
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
-        args.output,
+        output_path,
         "w",
         driver="GTiff",
         height=elevations.shape[0],
         width=elevations.shape[1],
-        count=1,
+        count=len(output_steps),
         dtype="float32",
         crs=STUDY_CRS,
         transform=grid_transform,
         compress="deflate",
     ) as output:
-        output.write(np.asarray(final.depth_cm, dtype="float32"), 1)
-        output.set_band_description(1, "Simulated water depth after 90 minutes")
-        output.set_band_unit(1, "cm")
-        output.update_tags(scenario="synthetic rainfall; closed boundary; no drains")
+        for band, step in enumerate(output_steps, start=1):
+            output.write(np.asarray(step.depth_cm, dtype="float32"), band)
+            output.set_band_description(band, f"Simulated water depth after {step.elapsed_minutes:g} minutes")
+            output.set_band_unit(band, "cm")
+            if replay:
+                valid_time = replay.start_utc + timedelta(minutes=step.elapsed_minutes)
+                output.update_tags(
+                    band, valid_time_utc=valid_time.isoformat(), rainfall_mm=replay.depths_mm[band - 1]
+                )
+        if replay:
+            output.update_tags(
+                scenario="historical satellite rainfall replay; closed boundary; no drains",
+                rainfall_source="NASA GPM IMERG Final V07 via NOAA ERDDAP",
+                rainfall_cell_latitude=replay.latitude,
+                rainfall_cell_longitude=replay.longitude,
+                replay_start_utc=replay.start_utc.isoformat(),
+            )
+        else:
+            output.update_tags(scenario="synthetic rainfall; closed boundary; no drains")
 
     print(f"Kurla, Mumbai | {CELLS_PER_SIDE} × {CELLS_PER_SIDE} cells at {CELL_SIZE_M} m")
     print(f"Elevation range: {elevations.min():.1f} to {elevations.max():.1f} m")
-    print(f"Synthetic rainfall: 20 mm; water stored at 90 min: {final.stored_l:,.0f} L")
-    print(f"Wrote final simulated depth in centimetres to {args.output}")
+    if replay:
+        print(f"NASA IMERG cell: {replay.latitude:g}° N, {replay.longitude:g}° E")
+        print(f"Replay begins at {replay.start_utc.isoformat()}")
+        print("Rain by half hour (mm): " + ", ".join(f"{rain:.2f}" for rain in replay.depths_mm))
+    rain_label = "Satellite rainfall" if replay else "Synthetic rainfall"
+    print(
+        f"{rain_label}: {sum(rain_mm_per_step):g} mm;"
+        f" water stored at {final.elapsed_minutes:g} min: {final.stored_l:,.0f} L"
+    )
+    print(f"Wrote simulated depth in centimetres to {output_path}")
 
 
 if __name__ == "__main__":
