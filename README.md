@@ -78,4 +78,14 @@ curl --fail --location --compressed \
 
 Open `outputs/kurla_road_screening.html`. The exporter splits road lines wherever they cross a terrain cell. The map flags each piece when that cell reaches the illustrative 10 cm threshold and shows the flagged length at the selected time. Bridges, tunnels and roads tagged at a separate level are drawn but excluded from the screening. Road geometry reflects the map at download time and cannot establish access or passability during the 2024 event. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 
+Generate a route comparison for one demo trip between two OpenStreetMap road nodes:
+
+```sh
+.venv/bin/python replay_map.py --roads data/kurla_osm_map.json \
+  --compare-replay outputs/kurla_replay_network_depth.tif \
+  --route 7380517077 13394483489
+```
+
+Open `outputs/kurla_route_comparison.html`. The shortest route minimizes mapped length. The alternative also excludes road edges that cross model cells at or above 10 cm, plus separate levels where the model cannot estimate road depth. Routes stay inside the study square and use shared road nodes, mapped one-way directions, and basic motor access tags. The demo does not apply turn restrictions, verified closures, or changing conditions over the duration of a trip.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.

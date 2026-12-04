@@ -13,6 +13,7 @@ ROAD_CLASSES = {
     "residential", "living_street", "service", "motorway_link", "trunk_link",
     "primary_link", "secondary_link", "tertiary_link",
 }
+FLAG_THRESHOLD_CM = 10
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ def split_across_cells(start, end, *, rows: int, columns: int) -> list[RoadPiece
     return pieces
 
 
-def _separate_level(tags: dict) -> bool:
+def separate_level(tags: dict) -> bool:
     return (
         any(tags.get(key, "no") not in ("", "no") for key in ("bridge", "tunnel", "covered"))
         or tags.get("layer", "0") not in ("", "0")
@@ -60,14 +61,15 @@ def _separate_level(tags: dict) -> bool:
     )
 
 
-def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -> dict:
+def read_osm(source: TextIO) -> dict:
     data = json.load(source)
     if not isinstance(data, dict) or data.get("remark") or not isinstance(data.get("elements"), list):
         raise ValueError("Expected a complete OpenStreetMap JSON extract.")
-    rows, columns = shape
+    return data
+
+
+def projected_ways(data: dict, *, crs, grid_transform):
     nodes = {item["id"]: item for item in data["elements"] if item.get("type") == "node"}
-    names = []
-    pieces = []
     for way in data["elements"]:
         tags = way.get("tags", {})
         if way.get("type") != "way" or tags.get("highway") not in ROAD_CLASSES or tags.get("area") == "yes":
@@ -86,20 +88,32 @@ def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -
             raise ValueError(f"Road {way.get('id')} has non-finite coordinates.")
         xs, ys = transform("EPSG:4326", crs, longitudes, latitudes)
         pixel_rows, pixel_columns = rowcol(grid_transform, xs, ys, op=lambda value: value)
-        vertices = list(zip(pixel_columns, pixel_rows))
+        yield way, list(zip(pixel_columns, pixel_rows))
+
+
+def segment_metres(start, end, grid_transform) -> float:
+    return hypot((end[0] - start[0]) * grid_transform.a, (end[1] - start[1]) * grid_transform.e)
+
+
+def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -> dict:
+    data = read_osm(source)
+    rows, columns = shape
+    names = []
+    pieces = []
+    for way, vertices in projected_ways(data, crs=crs, grid_transform=grid_transform):
+        tags = way["tags"]
         first_piece = len(pieces)
-        unassessed = _separate_level(tags)
+        unassessed = separate_level(tags)
         for start, end in zip(vertices, vertices[1:]):
             for piece in split_across_cells(start, end, rows=rows, columns=columns):
                 x0, y0 = piece.start
                 x1, y1 = piece.end
-                length_m = hypot((x1 - x0) * grid_transform.a, (y1 - y0) * grid_transform.e)
                 pieces.append({
                     "from": [round(x0, 3), round(y0, 3)],
                     "to": [round(x1, 3), round(y1, 3)],
                     "cell": piece.cell,
                     "road": len(names),
-                    "length_m": round(length_m, 3),
+                    "length_m": round(segment_metres(piece.start, piece.end, grid_transform), 3),
                     "unassessed": unassessed,
                 })
         if len(pieces) > first_piece:
@@ -109,7 +123,7 @@ def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -
         raise ValueError("No road centre lines intersect the study grid.")
     return {
         "snapshot": data.get("osm3s", {}).get("timestamp_osm_base"),
-        "flag_threshold_cm": 10,
+        "flag_threshold_cm": FLAG_THRESHOLD_CM,
         "names": names,
         "pieces": pieces,
     }

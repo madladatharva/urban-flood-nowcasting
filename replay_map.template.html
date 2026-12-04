@@ -69,6 +69,9 @@
     .road-line { width: 18px; border-top: 2px solid #374654; }
     .road-line.flagged { border-top: 3px solid #aa3b11; }
     .road-line.unassessed { border-top: 2px dashed #665f77; }
+    .road-line.shortest { border-top: 3px dashed #10416e; }
+    .road-line.alternative { border-top: 3px solid #882c82; }
+    #route-panel { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
     [hidden] { display: none !important; }
     footer { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--line); }
     a { color: #124f73; text-underline-offset: 2px; }
@@ -132,6 +135,20 @@
           </dl>
         </section>
         <section>
+          <div id="route-panel" hidden>
+            <h2>Demo trip · A to B</h2>
+            <label class="scenario"><input id="show-routes" type="checkbox" checked>Show routes</label>
+            <dl class="cell">
+              <div><dt>Shortest mapped route</dt><dd id="shortest-route"></dd></div>
+              <div><dt>Avoids flagged cells</dt><dd id="alternative-route"></dd></div>
+            </dl>
+            <p class="cell" id="route-status"></p>
+            <ul class="cell" id="route-legend">
+              <li><span class="road-line shortest"></span>Shortest mapped route</li>
+              <li><span class="road-line alternative"></span>Route avoiding flagged cells</li>
+            </ul>
+            <p class="cell">This compares modelled routes within the study area. It does not establish road passability or apply mapped turn restrictions.</p>
+          </div>
           <h2>Depth legend</h2>
           <ul id="legend"></ul>
           <ul id="road-legend" class="cell" hidden>
@@ -175,6 +192,7 @@
     const play = id("play");
     const withInlets = id("with-inlets");
     const showRoads = id("show-roads");
+    const showRoutes = id("show-routes");
     const width = map.width / data.columns;
     const height = map.height / data.rows;
     const levels = [
@@ -244,6 +262,10 @@
         ? "Map snapshot: " + data.roads.snapshot.slice(0, 10) + "."
         : "Road geometry reflects the map at download time.";
     }
+    if (data.routes) {
+      id("route-panel").hidden = false;
+      id("shortest-route").textContent = litres.format(data.routes.shortest.metres) + " m";
+    }
 
     function canvasScale() {
       scale.style.width = (map.clientWidth * 5 / data.columns + 14) + "px";
@@ -298,6 +320,63 @@
       id("cell-roads").textContent = names.length
         ? "Roads: " + names.slice(0, 3).join(", ") + (names.length > 3 ? " (and " + (names.length - 3) + " more)" : "")
         : "No mapped road crosses this cell.";
+    }
+
+    function traceRoute(route, colour, dash, thickness) {
+      context.beginPath();
+      for (const [i, [x, y]] of route.points.entries()) {
+        if (i === 0) context.moveTo(x * width, y * height);
+        else context.lineTo(x * width, y * height);
+      }
+      context.lineJoin = "round";
+      context.lineCap = "round";
+      context.setLineDash([]);
+      context.strokeStyle = "#fff";
+      context.lineWidth = thickness + 4;
+      context.stroke();
+      context.setLineDash(dash);
+      context.strokeStyle = colour;
+      context.lineWidth = thickness;
+      context.stroke();
+      context.setLineDash([]);
+      context.lineJoin = "miter";
+      context.lineCap = "butt";
+    }
+
+    function drawRoutes(frameIndex, comparing) {
+      const route = data.routes.scenarios[Number(comparing)][frameIndex];
+      const alternative = route.alternative;
+      id("alternative-route").textContent = alternative ? litres.format(alternative.metres) + " m" : "Unavailable";
+      let status = "Both options follow the same path at this time.";
+      if (!alternative) status = "No route meets the screening rules inside this study area.";
+      else if (route.shortest_flagged) status = "The shortest route crosses flagged cells.";
+      else if (data.routes.shortest_unassessed) status = "The shortest route crosses a separate level with unknown depth.";
+      else if (!route.same_path) status = "The paths differ under the screening rules at this time.";
+      id("route-status").textContent = status;
+      if (!showRoutes.checked) {
+        id("route-legend").hidden = true;
+        return;
+      }
+      id("route-legend").hidden = false;
+      const shortest = data.routes.shortest;
+      if (!route.same_path) traceRoute(shortest, "#10416e", [12, 7], 7);
+      if (alternative) traceRoute(alternative, "#882c82", [], 6);
+      for (const [point, name] of [[shortest.points[0], "A"], [shortest.points.at(-1), "B"]]) {
+        const x = point[0] * width;
+        const y = point[1] * height;
+        context.beginPath();
+        context.arc(x, y, 15, 0, 2 * Math.PI);
+        context.fillStyle = "#193242";
+        context.fill();
+        context.lineWidth = 2;
+        context.strokeStyle = "#fff";
+        context.stroke();
+        context.fillStyle = "#fff";
+        context.font = "bold 16px system-ui";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(name, x, y);
+      }
     }
 
     function draw() {
@@ -365,6 +444,8 @@
       context.lineWidth = 2;
       context.strokeRect(x + 3, y + 3, width - 6, height - 6);
 
+      if (data.routes) drawRoutes(frameIndex, comparing);
+
       id("current-time").textContent = time(frame.time) + " IST";
       id("interval").textContent = time(intervalStart) + "–" + time(frame.time) + " · Interval " + (frameIndex + 1) + " of " + data.frames.length;
       slider.setAttribute("aria-valuetext", calendar.format(new Date(frame.time)) + " " + time(frame.time) + " IST");
@@ -418,6 +499,7 @@
     });
     withInlets.addEventListener("change", draw);
     showRoads.addEventListener("change", draw);
+    showRoutes.addEventListener("change", draw);
     map.addEventListener("click", event => {
       const bounds = map.getBoundingClientRect();
       const column = Math.min(data.columns - 1, Math.floor((event.clientX - bounds.left) / bounds.width * data.columns));
