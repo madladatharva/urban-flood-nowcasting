@@ -10,6 +10,6 @@ Run `python3 simulation.py` from this directory. The script uses standard Python
 
 The street model starts dry, assumes all rain runs into the pool, and uses a fixed drain capacity.
 
-Run `python3 terrain.py` to see water move between two neighbouring areas at different elevations. This separate example assumes level ground within each cell and instant redistribution between them wherever water is available. It estimates how the water is shared, without calculating travel time or including drains.
+Run `python3 terrain.py` to see water move between two neighbouring areas at different elevations. The second example follows one storm with a drain in the lower area. Each interval adds rainfall, moves water between the cells, and drains water from the lower cell. The model assumes level ground within each cell, instant redistribution, and a fixed drain capacity.
 
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
