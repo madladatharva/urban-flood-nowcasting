@@ -66,6 +66,9 @@
     li { display: flex; align-items: center; gap: 8px; }
     .swatch { display: inline-block; width: 18px; height: 11px; border: 1px solid #435b6860; }
     .inlet-swatch { background: #ffc357; border: 1px solid #172a33; border-radius: 50%; width: 11px; margin: 0 3.5px; }
+    .road-line { width: 18px; border-top: 2px solid #374654; }
+    .road-line.flagged { border-top: 3px solid #aa3b11; }
+    .road-line.unassessed { border-top: 2px dashed #665f77; }
     [hidden] { display: none !important; }
     footer { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--line); }
     a { color: #124f73; text-underline-offset: 2px; }
@@ -112,6 +115,10 @@
             <label><input id="with-inlets" type="checkbox"><span id="scenario-choice">Use illustrative inlets</span></label>
             <p class="note">Switches scenarios at the selected time.</p>
           </div>
+          <div class="scenario" id="road-control" hidden>
+            <label><input id="show-roads" type="checkbox" checked>Show OpenStreetMap roads</label>
+            <p class="note">Orange marks the model's <span id="road-threshold"></span> demo threshold. Road passability needs local evidence.</p>
+          </div>
         </section>
         <section>
           <h2>Current interval</h2>
@@ -121,11 +128,17 @@
             <div id="drained-row" hidden><dt id="drained-label">Water removed by inlets</dt><dd id="drained"></dd></div>
             <div id="network-storage-row" hidden><dt>Stored in junctions</dt><dd id="network-storage"></dd></div>
             <div id="overflow-row" hidden><dt>Spilled back to surface</dt><dd id="overflow"></dd></div>
+            <div id="flagged-roads-row" hidden><dt>Road length flagged</dt><dd id="flagged-roads"></dd></div>
           </dl>
         </section>
         <section>
           <h2>Depth legend</h2>
           <ul id="legend"></ul>
+          <ul id="road-legend" class="cell" hidden>
+            <li><span class="road-line"></span>Road below threshold</li>
+            <li><span class="road-line flagged"></span>Road at or above threshold</li>
+            <li><span class="road-line unassessed"></span>Bridge, tunnel or separate level</li>
+          </ul>
         </section>
         <section>
           <h2>Selected cell</h2>
@@ -136,6 +149,7 @@
               <div><dt>Elevation</dt><dd id="cell-elevation"></dd></div>
             </dl>
             <p class="cell" id="cell-location"></p>
+            <p class="cell" id="cell-roads" hidden></p>
           </div>
         </section>
       </aside>
@@ -145,6 +159,10 @@
       and <a href="https://registry.opendata.aws/copernicus-dem/">Copernicus DEM GLO-30</a>.
       Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
       2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+      <span id="road-attribution" hidden>
+        Road geometry © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>
+        under ODbL. <span id="road-snapshot"></span>
+      </span>
     </footer>
   </main>
   <script id="replay-data" type="application/json">__REPLAY_DATA__</script>
@@ -156,6 +174,7 @@
     const slider = id("timeline");
     const play = id("play");
     const withInlets = id("with-inlets");
+    const showRoads = id("show-roads");
     const width = map.width / data.columns;
     const height = map.height / data.rows;
     const levels = [
@@ -217,6 +236,14 @@
     } else if (data.inlets.length) {
       id("scenario-note").textContent = "Simulated depths with illustrative drainage, satellite rainfall and real elevation. The depths need local validation.";
     }
+    if (data.roads) {
+      id("road-control").hidden = false;
+      id("road-attribution").hidden = false;
+      id("road-threshold").textContent = data.roads.flag_threshold_cm + " cm";
+      id("road-snapshot").textContent = data.roads.snapshot
+        ? "Map snapshot: " + data.roads.snapshot.slice(0, 10) + "."
+        : "Road geometry reflects the map at download time.";
+    }
 
     function canvasScale() {
       scale.style.width = (map.clientWidth * 5 / data.columns + 14) + "px";
@@ -229,6 +256,48 @@
       }
       const shade = Math.round(22 * (data.elevation_m[index] - minimum) / span);
       return "rgb(" + (198 + shade) + "," + (202 + shade) + "," + (185 + shade) + ")";
+    }
+
+    function drawRoads(depths) {
+      const piecesByStyle = [[], [], []];
+      let flaggedMetres = 0;
+      const cellRoads = new Set();
+      for (const piece of data.roads.pieces) {
+        const style = piece.unassessed ? 2 : Number(depths[piece.cell] >= data.roads.flag_threshold_cm);
+        piecesByStyle[style].push(piece);
+        if (style === 1) flaggedMetres += piece.length_m;
+        if (piece.cell === selected) {
+          const name = data.roads.names[piece.road];
+          cellRoads.add(name + (piece.unassessed ? " (separate level)" : ""));
+        }
+      }
+      const roadStyles = [
+        { colour: "#374654", width: 2.5, dash: [] },
+        { colour: "#aa3b11", width: 5, dash: [] },
+        { colour: "#665f77", width: 3, dash: [8, 5] },
+      ];
+      for (const [index, style] of roadStyles.entries()) {
+        context.beginPath();
+        for (const piece of piecesByStyle[index]) {
+          context.moveTo(piece.from[0] * width, piece.from[1] * height);
+          context.lineTo(piece.to[0] * width, piece.to[1] * height);
+        }
+        context.lineCap = "round";
+        context.setLineDash(style.dash);
+        context.strokeStyle = "#fbfcf9";
+        context.lineWidth = style.width + 2;
+        context.stroke();
+        context.strokeStyle = style.colour;
+        context.lineWidth = style.width;
+        context.stroke();
+      }
+      context.setLineDash([]);
+      context.lineCap = "butt";
+      id("flagged-roads").textContent = litres.format(flaggedMetres) + " m";
+      const names = [...cellRoads];
+      id("cell-roads").textContent = names.length
+        ? "Roads: " + names.slice(0, 3).join(", ") + (names.length > 3 ? " (and " + (names.length - 3) + " more)" : "")
+        : "No mapped road crosses this cell.";
     }
 
     function draw() {
@@ -254,6 +323,12 @@
         context.lineTo(map.width, row * height);
       }
       context.stroke();
+
+      const roadsVisible = Boolean(data.roads && showRoads.checked);
+      id("road-legend").hidden = !roadsVisible;
+      id("flagged-roads-row").hidden = !roadsVisible;
+      id("cell-roads").hidden = !roadsVisible;
+      if (roadsVisible) drawRoads(frame.depth_cm);
 
       if (network) {
         context.beginPath();
@@ -342,6 +417,7 @@
       draw();
     });
     withInlets.addEventListener("change", draw);
+    showRoads.addEventListener("change", draw);
     map.addEventListener("click", event => {
       const bounds = map.getBoundingClientRect();
       const column = Math.min(data.columns - 1, Math.floor((event.clientX - bounds.left) / bounds.width * data.columns));

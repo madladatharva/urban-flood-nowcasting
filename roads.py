@@ -1,0 +1,115 @@
+"""Clip OpenStreetMap road lines to the cells of the terrain grid."""
+
+from dataclasses import dataclass
+import json
+from math import floor, hypot, isfinite
+from typing import TextIO
+
+from rasterio.transform import rowcol
+from rasterio.warp import transform
+
+ROAD_CLASSES = {
+    "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
+    "residential", "living_street", "service", "motorway_link", "trunk_link",
+    "primary_link", "secondary_link", "tertiary_link",
+}
+
+
+@dataclass(frozen=True)
+class RoadPiece:
+    start: tuple[float, float]
+    end: tuple[float, float]
+    cell: int
+
+
+def split_across_cells(start, end, *, rows: int, columns: int) -> list[RoadPiece]:
+    """Split a line at every crossed cell edge in fractional column/row coordinates."""
+    x, y = start
+    dx, dy = end[0] - x, end[1] - y
+    if dx == 0 and dy == 0:
+        return []
+    cuts = [0.0, 1.0]
+    for origin, change, limit in ((x, dx, columns), (y, dy, rows)):
+        if change:
+            for edge in range(limit + 1):
+                fraction = (edge - origin) / change
+                if 0 < fraction < 1:
+                    cuts.append(fraction)
+    cuts.sort()
+
+    pieces = []
+    for first, last in zip(cuts, cuts[1:]):
+        if last - first <= 1e-10:
+            continue
+        middle = (first + last) / 2
+        column, row = floor(x + dx * middle), floor(y + dy * middle)
+        if 0 <= row < rows and 0 <= column < columns:
+            pieces.append(RoadPiece(
+                (x + dx * first, y + dy * first),
+                (x + dx * last, y + dy * last),
+                row * columns + column,
+            ))
+    return pieces
+
+
+def _separate_level(tags: dict) -> bool:
+    return (
+        any(tags.get(key, "no") not in ("", "no") for key in ("bridge", "tunnel", "covered"))
+        or tags.get("layer", "0") not in ("", "0")
+        or tags.get("location") == "underground"
+    )
+
+
+def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -> dict:
+    data = json.load(source)
+    if not isinstance(data, dict) or data.get("remark") or not isinstance(data.get("elements"), list):
+        raise ValueError("Expected a complete OpenStreetMap JSON extract.")
+    rows, columns = shape
+    nodes = {item["id"]: item for item in data["elements"] if item.get("type") == "node"}
+    names = []
+    pieces = []
+    for way in data["elements"]:
+        tags = way.get("tags", {})
+        if way.get("type") != "way" or tags.get("highway") not in ROAD_CLASSES or tags.get("area") == "yes":
+            continue
+        try:
+            geometry = way.get("geometry")
+            if geometry is None:
+                geometry = [nodes[ref] for ref in way["nodes"]]
+            longitudes = [float(point["lon"]) for point in geometry]
+            latitudes = [float(point["lat"]) for point in geometry]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"Road {way.get('id')} has invalid geometry.") from error
+        if len(geometry) < 2:
+            continue
+        if any(not isfinite(value) for value in longitudes + latitudes):
+            raise ValueError(f"Road {way.get('id')} has non-finite coordinates.")
+        xs, ys = transform("EPSG:4326", crs, longitudes, latitudes)
+        pixel_rows, pixel_columns = rowcol(grid_transform, xs, ys, op=lambda value: value)
+        vertices = list(zip(pixel_columns, pixel_rows))
+        first_piece = len(pieces)
+        unassessed = _separate_level(tags)
+        for start, end in zip(vertices, vertices[1:]):
+            for piece in split_across_cells(start, end, rows=rows, columns=columns):
+                x0, y0 = piece.start
+                x1, y1 = piece.end
+                length_m = hypot((x1 - x0) * grid_transform.a, (y1 - y0) * grid_transform.e)
+                pieces.append({
+                    "from": [round(x0, 3), round(y0, 3)],
+                    "to": [round(x1, 3), round(y1, 3)],
+                    "cell": piece.cell,
+                    "road": len(names),
+                    "length_m": round(length_m, 3),
+                    "unassessed": unassessed,
+                })
+        if len(pieces) > first_piece:
+            label = tags.get("name") or tags.get("ref") or "Unnamed " + tags["highway"].replace("_", " ")
+            names.append(str(label))
+    if not pieces:
+        raise ValueError("No road centre lines intersect the study grid.")
+    return {
+        "snapshot": data.get("osm3s", {}).get("timestamp_osm_base"),
+        "flag_threshold_cm": 10,
+        "names": names,
+        "pieces": pieces,
+    }

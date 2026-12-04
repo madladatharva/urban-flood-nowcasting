@@ -14,6 +14,7 @@ from rasterio.warp import transform
 
 from rainfall import REPLAY_STEPS, STEP_MINUTES
 from real_terrain import load_study_elevations
+from roads import road_layer
 
 TEMPLATE = Path(__file__).with_name("replay_map.template.html")
 
@@ -103,7 +104,12 @@ def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
         }
 
 
-def map_data(elevation_path: Path, replay_path: Path, comparison_path: Path | None = None) -> dict:
+def map_data(
+    elevation_path: Path,
+    replay_path: Path,
+    comparison_path: Path | None = None,
+    roads_path: Path | None = None,
+) -> dict:
     elevations, study_transform = load_study_elevations(elevation_path)
     baseline = _read_replay(replay_path, elevations.shape, study_transform)
     rows, columns = np.indices(elevations.shape)
@@ -137,6 +143,11 @@ def map_data(elevation_path: Path, replay_path: Path, comparison_path: Path | No
         data["comparison"] = {
             key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
         }
+    if roads_path:
+        with roads_path.open(encoding="utf-8") as source:
+            data["roads"] = road_layer(
+                source, crs="EPSG:32643", grid_transform=study_transform, shape=elevations.shape
+            )
     return data
 
 
@@ -145,16 +156,20 @@ def main() -> None:
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
     parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
     parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with drainage enabled")
+    parser.add_argument("--roads", type=Path, help="OpenStreetMap map extract in JSON format")
     parser.add_argument("--output", type=Path, help="Path for the resulting offline map")
     args = parser.parse_args()
-    output_path = args.output or Path(
-        "outputs/kurla_drainage_comparison.html" if args.compare_replay else "outputs/kurla_replay_map.html"
-    )
-    protected = (args.elevation, args.replay, args.compare_replay, TEMPLATE)
+    default_output = "kurla_replay_map.html"
+    if args.roads:
+        default_output = "kurla_road_screening.html"
+    elif args.compare_replay:
+        default_output = "kurla_drainage_comparison.html"
+    output_path = args.output or Path("outputs", default_output)
+    protected = (args.elevation, args.replay, args.compare_replay, args.roads, TEMPLATE)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
-        data = map_data(args.elevation, args.replay, args.compare_replay)
+        data = map_data(args.elevation, args.replay, args.compare_replay, args.roads)
         template = TEMPLATE.read_text(encoding="utf-8")
         encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
         output_path.parent.mkdir(parents=True, exist_ok=True)

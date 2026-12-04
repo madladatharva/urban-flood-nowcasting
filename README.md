@@ -66,4 +66,16 @@ For a shared bottleneck, run the [illustrative pipe network](examples/kurla_illu
 
 Toggle **Use illustrative pipe network** in the exported map. Inlets feed one shared junction and an outlet beyond the study area. Each step admits surface water, moves it at most one pipe hop, and returns anything beyond a junction's storage limit to the surface. A pipe with a zero capacity is closed. This example uses assumed storage and capacity, and represents overflow without calculating pipe pressures or travel times.
 
+Overlay road centre lines on the same replay:
+
+```sh
+curl --fail --location --compressed \
+  'https://api.openstreetmap.org/api/0.6/map.json?bbox=72.8779,19.0586,72.8871,19.0674' \
+  --output data/kurla_osm_map.json
+.venv/bin/python replay_map.py --roads data/kurla_osm_map.json \
+  --compare-replay outputs/kurla_replay_network_depth.tif
+```
+
+Open `outputs/kurla_road_screening.html`. The exporter splits road lines wherever they cross a terrain cell. The map flags each piece when that cell reaches the illustrative 10 cm threshold and shows the flagged length at the selected time. Bridges, tunnels and roads tagged at a separate level are drawn but excluded from the screening. Road geometry reflects the map at download time and cannot establish access or passability during the 2024 event. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
