@@ -45,4 +45,14 @@ The replay writes `outputs/kurla_replay_depth.tif` with six depth layers, one fo
 
 Run `.venv/bin/python replay_map.py` after the replay to export the offline viewer, then open `outputs/kurla_replay_map.html` in a browser. The slider selects a depth layer. Select a map cell to inspect its depth, elevation, and coordinates.
 
+To compare drainage against that baseline, place the [illustrative inlets](examples/kurla_illustrative_inlets.csv) into the same replay and export both runs:
+
+```sh
+.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv \
+  --inlets examples/kurla_illustrative_inlets.csv
+.venv/bin/python replay_map.py --compare-replay outputs/kurla_replay_drained_depth.tif
+```
+
+Open `outputs/kurla_drainage_comparison.html` and toggle **Use illustrative inlets**. The example places inlets in three distinct cells where the baseline pooled water. Their coordinates and capacities are demonstration inputs. Each inlet removes up to the specified litres per second from its cell, limited by the water present. The model treats removal as an outflow and has no pipe network or backflow yet.
+
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.

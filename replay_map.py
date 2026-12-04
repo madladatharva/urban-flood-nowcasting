@@ -25,20 +25,30 @@ def _timestamp(tags: dict[str, str], key: str) -> datetime:
     return result
 
 
-def map_data(elevation_path: Path, replay_path: Path) -> dict:
-    elevations, study_transform = load_study_elevations(elevation_path)
-    with rasterio.open(replay_path) as replay:
+def _read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
+    with rasterio.open(path) as replay:
         if (
             replay.crs is None
             or replay.crs.to_epsg() != 32643
-            or replay.shape != elevations.shape
+            or replay.shape != shape
             or not replay.transform.almost_equals(study_transform)
         ):
             raise ValueError("The depth layers must match the extent and projection of the Kurla elevation grid.")
         if replay.count != REPLAY_STEPS or any(unit != "cm" for unit in replay.units):
             raise ValueError("Expected six historical replay depth layers in centimetres.")
 
-        start = _timestamp(replay.tags(), "replay_start_utc")
+        metadata = replay.tags()
+        start = _timestamp(metadata, "replay_start_utc")
+        inlets = json.loads(metadata.get("inlets", "[]"))
+        if not isinstance(inlets, list) or any(
+            not isinstance(inlet, dict)
+            or type(inlet.get("row")) is not int
+            or type(inlet.get("column")) is not int
+            or not 0 <= inlet["row"] < shape[0]
+            or not 0 <= inlet["column"] < shape[1]
+            for inlet in inlets
+        ):
+            raise ValueError("The replay contains invalid inlet positions.")
         frames = []
         for band in replay.indexes:
             tags = replay.tags(band)
@@ -46,49 +56,88 @@ def map_data(elevation_path: Path, replay_path: Path) -> dict:
             if time != start + timedelta(minutes=band * STEP_MINUTES):
                 raise ValueError(f"The timestamp on layer {band} does not match the expected interval.")
             rain_mm = float(tags.get("rainfall_mm", "nan"))
+            drained_l = float(tags.get("drained_l", "nan" if inlets else "0"))
             depths_cm = replay.read(band, masked=True).filled(np.nan)
             if not isfinite(rain_mm) or rain_mm < 0:
                 raise ValueError(f"Layer {band} is missing a valid rainfall amount.")
+            if not isfinite(drained_l) or drained_l < 0:
+                raise ValueError(f"Layer {band} is missing a valid drained volume.")
             if not np.isfinite(depths_cm).all() or (depths_cm < 0).any():
                 raise ValueError(f"Layer {band} contains missing or negative depths.")
             frames.append({
                 "time": time.isoformat(),
                 "rain_mm": rain_mm,
+                "drained_l": drained_l,
                 "depth_cm": depths_cm.astype("float64").round(3).ravel().tolist(),
             })
 
-        rows, columns = np.indices(replay.shape)
-        eastings, northings = xy(replay.transform, rows.ravel(), columns.ravel())
-        longitudes, latitudes = transform(replay.crs, "EPSG:4326", eastings, northings)
         return {
             "start": start.isoformat(),
-            "rows": replay.height,
-            "columns": replay.width,
-            "cell_size_m": replay.res[0],
-            "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in zip(latitudes, longitudes)],
-            "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
+            "forcing": [
+                metadata.get(key) for key in (
+                    "rainfall_source", "rainfall_cell_latitude", "rainfall_cell_longitude"
+                )
+            ],
+            "inlets": inlets,
             "frames": frames,
         }
+
+
+def map_data(elevation_path: Path, replay_path: Path, comparison_path: Path | None = None) -> dict:
+    elevations, study_transform = load_study_elevations(elevation_path)
+    baseline = _read_replay(replay_path, elevations.shape, study_transform)
+    rows, columns = np.indices(elevations.shape)
+    eastings, northings = xy(study_transform, rows.ravel(), columns.ravel())
+    longitudes, latitudes = transform("EPSG:32643", "EPSG:4326", eastings, northings)
+    data = {
+        "start": baseline["start"],
+        "inlets": baseline["inlets"],
+        "frames": baseline["frames"],
+        "rows": elevations.shape[0],
+        "columns": elevations.shape[1],
+        "cell_size_m": study_transform.a,
+        "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in zip(latitudes, longitudes)],
+        "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
+    }
+    if comparison_path:
+        comparison = _read_replay(comparison_path, elevations.shape, study_transform)
+        if baseline["inlets"] or not comparison["inlets"]:
+            raise ValueError("A comparison needs a baseline with no drains and a replay with inlets.")
+        if (
+            comparison["forcing"] != baseline["forcing"]
+            or comparison["start"] != baseline["start"]
+            or any(
+                first["rain_mm"] != second["rain_mm"]
+                for first, second in zip(baseline["frames"], comparison["frames"])
+            )
+        ):
+            raise ValueError("The baseline and comparison must use the same rainfall and times.")
+        data["comparison"] = {"inlets": comparison["inlets"], "frames": comparison["frames"]}
+    return data
 
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
     parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
-    parser.add_argument("--output", type=Path, default=Path("outputs/kurla_replay_map.html"))
+    parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with illustrative inlets")
+    parser.add_argument("--output", type=Path, help="Path for the resulting offline map")
     args = parser.parse_args()
-    protected = (args.elevation, args.replay, TEMPLATE)
-    if any(args.output.resolve() == path.resolve() for path in protected):
+    output_path = args.output or Path(
+        "outputs/kurla_drainage_comparison.html" if args.compare_replay else "outputs/kurla_replay_map.html"
+    )
+    protected = (args.elevation, args.replay, args.compare_replay, TEMPLATE)
+    if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
-        data = map_data(args.elevation, args.replay)
+        data = map_data(args.elevation, args.replay, args.compare_replay)
         template = TEMPLATE.read_text(encoding="utf-8")
         encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(template.replace("__REPLAY_DATA__", encoded, 1), encoding="utf-8")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(template.replace("__REPLAY_DATA__", encoded, 1), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
-    print(f"Open {args.output} in a browser to view the six replay layers.")
+    print(f"Open {output_path} in a browser to view the replay.")
 
 
 if __name__ == "__main__":

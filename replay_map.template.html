@@ -54,6 +54,9 @@
     button:hover { background: #104e74; }
     input[type=range] { min-width: 0; flex: 1; accent-color: var(--action); cursor: pointer; }
     .range-ends { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); }
+    .scenario { margin-top: 12px; font-size: .86rem; font-weight: 650; }
+    .scenario input { margin: 0 6px 0 0; accent-color: var(--action); }
+    .scenario .note { margin-top: 3px; font-size: .79rem; font-weight: 400; }
     dl { margin: 0; font-size: .86rem; }
     dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; }
     dt { color: var(--muted); }
@@ -62,6 +65,8 @@
     ul { padding: 0; margin: 0; list-style: none; display: grid; gap: 5px; font-size: .82rem; }
     li { display: flex; align-items: center; gap: 8px; }
     .swatch { display: inline-block; width: 18px; height: 11px; border: 1px solid #435b6860; }
+    .inlet-swatch { background: #ffc357; border: 1px solid #172a33; border-radius: 50%; width: 11px; margin: 0 3.5px; }
+    [hidden] { display: none !important; }
     footer { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--line); }
     a { color: #124f73; text-underline-offset: 2px; }
     @media (max-width: 760px) {
@@ -77,7 +82,7 @@
       <p class="eyebrow">Urban Flood Nowcasting · Historical replay</p>
       <h1>Kurla flood replay</h1>
       <p id="event-date"></p>
-      <p class="note">Simulated depths using satellite rainfall and real elevation. The replay has no drains and needs local validation.</p>
+      <p class="note" id="scenario-note">Simulated depths using satellite rainfall and real elevation. The replay has no drains and needs local validation.</p>
     </header>
     <div class="layout">
       <figure>
@@ -103,12 +108,17 @@
                    aria-labelledby="timeline-title">
           </div>
           <div class="range-ends"><span id="first-time"></span><span id="last-time"></span></div>
+          <div class="scenario" id="scenario-control" hidden>
+            <label><input id="with-inlets" type="checkbox">Use illustrative inlets</label>
+            <p class="note">Switches scenarios at the selected time.</p>
+          </div>
         </section>
         <section>
           <h2>Current interval</h2>
           <dl>
             <div><dt>Satellite rainfall</dt><dd id="rain"></dd></div>
             <div><dt>Deepest modelled cell</dt><dd id="peak"></dd></div>
+            <div id="drained-row" hidden><dt>Water removed by inlets</dt><dd id="drained"></dd></div>
           </dl>
         </section>
         <section>
@@ -120,6 +130,7 @@
           <div aria-live="polite">
             <dl>
               <div><dt>Modelled depth</dt><dd id="cell-depth"></dd></div>
+              <div id="change-row" hidden><dt>Change vs. no drains</dt><dd id="cell-change"></dd></div>
               <div><dt>Elevation</dt><dd id="cell-elevation"></dd></div>
             </dl>
             <p class="cell" id="cell-location"></p>
@@ -142,6 +153,7 @@
     const context = map.getContext("2d");
     const slider = id("timeline");
     const play = id("play");
+    const withInlets = id("with-inlets");
     const width = map.width / data.columns;
     const height = map.height / data.rows;
     const levels = [
@@ -166,6 +178,7 @@
     const endDate = calendar.format(new Date(data.frames[lastFrame].time));
     const scale = id("map-scale");
     const scaleMeters = 5 * data.cell_size_m;
+    const litres = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
     let selected = data.frames[0].depth_cm.indexOf(Math.max(...data.frames[0].depth_cm));
     let timer = null;
 
@@ -185,6 +198,17 @@
       entry.append(swatch, level.label);
       id("legend").appendChild(entry);
     }
+    const inletKey = document.createElement("li");
+    const inletSwatch = document.createElement("span");
+    inletSwatch.className = "swatch inlet-swatch";
+    inletKey.append(inletSwatch, "Illustrative inlet");
+    id("legend").appendChild(inletKey);
+    if (data.comparison) {
+      id("scenario-control").hidden = false;
+      id("scenario-note").textContent = "Both runs use the same satellite rainfall and terrain. Inlet locations and capacities are illustrative, and the depths need local validation.";
+    } else if (data.inlets.length) {
+      id("scenario-note").textContent = "Simulated depths with illustrative inlets, satellite rainfall and real elevation. The depths need local validation.";
+    }
 
     function canvasScale() {
       scale.style.width = (map.clientWidth * 5 / data.columns + 14) + "px";
@@ -201,7 +225,9 @@
 
     function draw() {
       const frameIndex = Number(slider.value);
-      const frame = data.frames[frameIndex];
+      const comparing = Boolean(data.comparison && withInlets.checked);
+      const scenario = comparing ? data.comparison : data;
+      const frame = scenario.frames[frameIndex];
       const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
       frame.depth_cm.forEach((depth, index) => {
         context.fillStyle = cellColour(depth, index);
@@ -220,6 +246,16 @@
       }
       context.stroke();
 
+      for (const inlet of scenario.inlets) {
+        context.beginPath();
+        context.arc((inlet.column + 0.5) * width, (inlet.row + 0.5) * height, Math.min(width, height) * 0.28, 0, 2 * Math.PI);
+        context.fillStyle = "#ffc357";
+        context.fill();
+        context.strokeStyle = "#172a33";
+        context.lineWidth = 2;
+        context.stroke();
+      }
+
       const x = selected % data.columns * width;
       const y = Math.floor(selected / data.columns) * height;
       context.strokeStyle = "#122939";
@@ -234,7 +270,15 @@
       slider.setAttribute("aria-valuetext", calendar.format(new Date(frame.time)) + " " + time(frame.time) + " IST");
       id("rain").textContent = frame.rain_mm.toFixed(2) + " mm";
       id("peak").textContent = Math.max(...frame.depth_cm).toFixed(2) + " cm";
+      inletKey.hidden = !scenario.inlets.length;
+      id("drained-row").hidden = !scenario.inlets.length;
+      id("drained").textContent = litres.format(frame.drained_l) + " L";
       id("cell-depth").textContent = frame.depth_cm[selected].toFixed(2) + " cm";
+      id("change-row").hidden = !comparing;
+      if (comparing) {
+        const change = frame.depth_cm[selected] - data.frames[frameIndex].depth_cm[selected];
+        id("cell-change").textContent = (change > 0 ? "+" : "") + change.toFixed(2) + " cm";
+      }
       id("cell-elevation").textContent = data.elevation_m[selected].toFixed(1) + " m";
       const [lat, lon] = data.coordinates[selected];
       id("cell-location").textContent = lat.toFixed(5) + "° N · " + lon.toFixed(5) + "° E";
@@ -266,6 +310,7 @@
       pause();
       draw();
     });
+    withInlets.addEventListener("change", draw);
     map.addEventListener("click", event => {
       const bounds = map.getBoundingClientRect();
       const column = Math.min(data.columns - 1, Math.floor((event.clientX - bounds.left) / bounds.width * data.columns));
