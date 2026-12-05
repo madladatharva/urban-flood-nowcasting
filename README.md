@@ -145,7 +145,24 @@ Open `outputs/pune_road_screening.html` or `outputs/pcmc_road_screening.html`. T
   --output outputs/pcmc_inflow_map.html
 ```
 
-These examples use assumed rates at edge cells near the mapped Mutha and Pavana channels. The GeoTIFF records rainfall, upstream inflow, drain discharge, and surface and pipe storage in litres for each interval. The map shows the inflow source and interval volume. The model lacks a downstream surface outlet, so water can accumulate inside the grid. Reconstructing the actual event requires time-stamped river inputs and a way for water to leave downstream.
+These examples use assumed rates at edge cells near the mapped Mutha and Pavana channels. The map shows the inflow source and interval volume. With inflow alone, surface water stays inside the grid.
+
+### Let water leave at the downstream edge
+
+`--outlets` opens selected edge cells. After surface routing, each outlet removes water above `crest_depth_cm` (a depth relative to the terrain cell) up to `max_flow_m3s` multiplied by the interval length. The examples use a 2 cm crest and a cap of 0.02 m³/s, or 36,000 litres per half-hour. Water exits here before the storm drains run. All other edges stay closed except for prescribed inflows.
+
+```sh
+.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv \
+  --inflow examples/pune_illustrative_inflow.json --outlets examples/pune_illustrative_outlets.json
+.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv \
+  --inflow examples/pcmc_illustrative_inflow.json --outlets examples/pcmc_illustrative_outlets.json
+.venv/bin/python replay_map.py --area pune --replay outputs/pune_replay_inflow_outlets_depth.tif \
+  --output outputs/pune_outlet_map.html
+.venv/bin/python replay_map.py --area pcmc --replay outputs/pcmc_replay_inflow_outlets_depth.tif \
+  --output outputs/pcmc_outlet_map.html
+```
+
+The depth layers record rain, upstream inflow, downstream discharge, storm-drain discharge, and surface and pipe storage in litres per interval. The maps show the inflow and outlet sources and the separate volumes. The outlet settings are illustrative. An event reconstruction needs measured upstream flows, downstream water levels or a calibrated relationship between water level and discharge, and a check against observed flooding.
 
 ## Use the local routing API
 

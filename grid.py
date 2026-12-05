@@ -19,6 +19,7 @@ class GridStep:
     network_stored_l: float = 0.0
     overflow_l: float = 0.0
     upstream_l: float = 0.0
+    downstream_l: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,24 @@ class BoundaryInflow:
     flow_m3s: tuple[float, ...]
 
 
+@dataclass(frozen=True)
+class BoundaryOutlet:
+    """A surface exit above a local depth threshold, limited by a flow rate."""
+
+    row: int
+    column: int
+    crest_depth_cm: float
+    max_flow_m3s: float
+
+
+def _edge_index(row: int, column: int, rows: int, columns: int, label: str) -> int:
+    if not (0 <= row < rows and 0 <= column < columns) or (
+        row not in (0, rows - 1) and column not in (0, columns - 1)
+    ):
+        raise ValueError(f"{label} cell ({row}, {column}) must be on the grid edge.")
+    return row * columns + column
+
+
 def _boundary_volumes(
     inflows: Sequence[BoundaryInflow], rows: int, columns: int, steps: int, step_minutes: float,
 ) -> dict[int, tuple[float, ...]]:
@@ -37,11 +56,7 @@ def _boundary_volumes(
     litres_per_rate = step_minutes * 60 * 1000
     for entry in inflows:
         row, column = entry.row, entry.column
-        if not (0 <= row < rows and 0 <= column < columns) or (
-            row not in (0, rows - 1) and column not in (0, columns - 1)
-        ):
-            raise ValueError(f"Upstream inflow cell ({row}, {column}) must be on the grid edge.")
-        cell = row * columns + column
+        cell = _edge_index(row, column, rows, columns, "Upstream inflow")
         if cell in volumes_by_cell:
             raise ValueError(f"Upstream inflow cell ({row}, {column}) is listed more than once.")
         if len(entry.flow_m3s) != steps:
@@ -51,6 +66,23 @@ def _boundary_volumes(
             raise ValueError("Upstream flow rates and volumes must be finite and nonnegative.")
         volumes_by_cell[cell] = volumes
     return volumes_by_cell
+
+
+def _outlet_limits(
+    outlets: Sequence[BoundaryOutlet], rows: int, columns: int, cell_area_m2: float, step_minutes: float,
+) -> dict[int, tuple[float, float]]:
+    limits = {}
+    for outlet in outlets:
+        row, column = outlet.row, outlet.column
+        cell = _edge_index(row, column, rows, columns, "Downstream outlet")
+        if cell in limits:
+            raise ValueError(f"Downstream outlet cell ({row}, {column}) is listed more than once.")
+        crest_volume_l = outlet.crest_depth_cm * cell_area_m2 * 10
+        capacity_l = outlet.max_flow_m3s * step_minutes * 60 * 1000
+        if any(not isfinite(volume) or volume < 0 for volume in (crest_volume_l, capacity_l)):
+            raise ValueError("Downstream outlet depths, rates and volumes must be finite and nonnegative.")
+        limits[cell] = (crest_volume_l, capacity_l)
+    return limits
 
 
 def _route_water(
@@ -98,8 +130,9 @@ def simulate_grid(
     drain_capacity_lph: Sequence[Sequence[float]] | None = None,
     network: DrainageNetwork | None = None,
     boundary_inflows: Sequence[BoundaryInflow] = (),
+    boundary_outlets: Sequence[BoundaryOutlet] = (),
 ) -> list[GridStep]:
-    """Start dry, add rain and prescribed edge inflow, route once, then drain."""
+    """Start dry, add rain and edge inflow, route once, then apply outlets and drains."""
     if not elevations_m or not elevations_m[0]:
         raise ValueError("elevations_m must be a nonempty rectangular grid")
     rows, columns = len(elevations_m), len(elevations_m[0])
@@ -136,7 +169,9 @@ def simulate_grid(
             boundary_inflows, rows, columns, len(rainfall_mm_per_step), step_minutes,
         )
 
-    # Visit every shared edge once. There is no surface outflow across the grid edge.
+    outlet_limits = _outlet_limits(boundary_outlets, rows, columns, cell_area_m2, step_minutes)
+
+    # Visit every shared edge once. Only configured outlets cross the outer boundary.
     neighbours = []
     for row in range(rows):
         for column in range(columns):
@@ -160,6 +195,11 @@ def simulate_grid(
             available_l[cell] += volume_l
             upstream_l += volume_l
         routed_l = _route_water(available_l, ground_m, neighbours, cell_area_m2)
+        downstream_l = 0.0
+        for cell, (crest_volume_l, capacity_l) in outlet_limits.items():
+            released_l = min(max(0.0, routed_l[cell] - crest_volume_l), capacity_l)
+            routed_l[cell] -= released_l
+            downstream_l += released_l
         if network is not None:
             drainage = network.step(routed_l, junctions_l, columns=columns, step_minutes=step_minutes)
             stored_l = drainage.surface_l
@@ -184,6 +224,7 @@ def simulate_grid(
             network_stored_l=sum(junctions_l),
             overflow_l=overflow_l,
             upstream_l=upstream_l,
+            downstream_l=downstream_l,
         ))
     return steps
 

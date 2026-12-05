@@ -48,6 +48,7 @@ def read_replay(
         metadata = replay.tags()
         start = _timestamp(metadata, "replay_start_utc")
         inflow_source = metadata.get("upstream_inflow_source")
+        outlet_source = metadata.get("downstream_outlet_source")
         inlets = json.loads(metadata.get("inlets", "[]"))
         if not isinstance(inlets, list) or any(
             not isinstance(inlet, dict)
@@ -79,6 +80,7 @@ def read_replay(
                 raise ValueError(f"The timestamp on layer {band} does not match the expected interval.")
             rain_mm = float(tags.get("rainfall_mm", "nan"))
             upstream_l = float(tags.get("upstream_l", "nan" if inflow_source else "0"))
+            downstream_l = float(tags.get("downstream_l", "nan" if outlet_source else "0"))
             drained_l = float(tags.get("drained_l", "nan" if inlets else "0"))
             network_default = "nan" if drainage_kind == "network" else "0"
             network_stored_l = float(tags.get("network_stored_l", network_default))
@@ -88,6 +90,8 @@ def read_replay(
                 raise ValueError(f"Layer {band} is missing a valid rainfall amount.")
             if not isfinite(upstream_l) or upstream_l < 0 or (upstream_l > 0 and not inflow_source):
                 raise ValueError(f"Layer {band} needs a valid upstream volume and its source.")
+            if not isfinite(downstream_l) or downstream_l < 0 or (downstream_l > 0 and not outlet_source):
+                raise ValueError(f"Layer {band} needs a valid downstream volume and its outlet source.")
             if any(not isfinite(volume) or volume < 0 for volume in (drained_l, network_stored_l, overflow_l)):
                 raise ValueError(f"Layer {band} is missing a valid drainage volume.")
             if not np.isfinite(depths_cm).all() or (depths_cm < 0).any():
@@ -96,6 +100,7 @@ def read_replay(
                 "time": time.isoformat(),
                 "rain_mm": rain_mm,
                 "upstream_l": upstream_l,
+                "downstream_l": downstream_l,
                 "drained_l": drained_l,
                 "network_stored_l": network_stored_l,
                 "overflow_l": overflow_l,
@@ -106,6 +111,8 @@ def read_replay(
             "start": start.isoformat(),
             "upstream_inflow_source": inflow_source,
             "upstream_inflow_entries": metadata.get("upstream_inflow_entries", "[]"),
+            "downstream_outlet_source": outlet_source,
+            "downstream_outlets": metadata.get("downstream_outlets", "[]"),
             "forcing": [
                 metadata.get(key) for key in (
                     "rainfall_source", "rainfall_cell_latitude", "rainfall_cell_longitude"
@@ -139,6 +146,11 @@ def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
         )
     ):
         raise ValueError("A drainage comparison must use the same upstream inflow in both runs.")
+    if (
+        comparison["downstream_outlet_source"] != baseline["downstream_outlet_source"]
+        or comparison["downstream_outlets"] != baseline["downstream_outlets"]
+    ):
+        raise ValueError("A drainage comparison must use the same downstream outlet settings in both runs.")
 
 
 def map_data(
@@ -159,6 +171,7 @@ def map_data(
         "study_area": area.name,
         "start": baseline["start"],
         "upstream_inflow_source": baseline["upstream_inflow_source"],
+        "downstream_outlet_source": baseline["downstream_outlet_source"],
         "inlets": baseline["inlets"],
         "pipes": baseline["pipes"],
         "drainage_kind": baseline["drainage_kind"],

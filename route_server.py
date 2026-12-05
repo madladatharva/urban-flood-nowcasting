@@ -54,6 +54,7 @@ class RouteReplay:
     scenarios: dict[str, dict[datetime, list[float]]]
     study_area: str = DEFAULT_STUDY_AREA.name
     upstream_inflow_source: str | None = None
+    downstream_outlet_source: str | None = None
 
     def metadata(self) -> dict:
         metadata = {
@@ -66,6 +67,8 @@ class RouteReplay:
         }
         if self.upstream_inflow_source:
             metadata["upstream_inflow_source"] = self.upstream_inflow_source
+        if self.downstream_outlet_source:
+            metadata["downstream_outlet_source"] = self.downstream_outlet_source
         return metadata
 
     def nodes(self) -> dict:
@@ -165,6 +168,7 @@ def load_route_replay(
     return RouteReplay(
         study_area=area.name,
         upstream_inflow_source=initial["upstream_inflow_source"],
+        downstream_outlet_source=initial["downstream_outlet_source"],
         graph=graph,
         coordinates={
             node: (round(lon, 6), round(lat, 6))

@@ -1,6 +1,6 @@
 import unittest
 
-from grid import BoundaryInflow, simulate_grid
+from grid import BoundaryInflow, BoundaryOutlet, simulate_grid
 
 
 class GridSimulationTests(unittest.TestCase):
@@ -73,6 +73,32 @@ class GridSimulationTests(unittest.TestCase):
             self.assertLessEqual(step.drained_l, 150)
             self.assertAlmostEqual(previous_l + step.rain_l, step.stored_l + step.drained_l)
             previous_l = step.stored_l
+
+    def test_downstream_outlet_releases_only_water_above_its_crest_up_to_capacity(self):
+        steps = simulate_grid(
+            ((0,),), (10, 20, 70, 0),
+            cell_area_m2=1, step_minutes=1,
+            boundary_outlets=(BoundaryOutlet(0, 0, 2, 0.00025),),
+        )
+        self.assertEqual([step.downstream_l for step in steps], [0, 10, 15, 15])
+        self.assertEqual([step.stored_l for step in steps], [10, 20, 75, 60])
+        self.assertEqual([step.drained_l for step in steps], [0, 0, 0, 0])
+
+    def test_downstream_outlets_reject_invalid_edge_locations_and_settings(self):
+        valid = BoundaryOutlet(0, 0, 2, 0.02)
+        for outlets, expected in (
+            ((BoundaryOutlet(1, 1, 2, 0.02),), "on the grid edge"),
+            ((BoundaryOutlet(-1, 0, 2, 0.02),), "on the grid edge"),
+            ((valid, valid), "listed more than once"),
+            ((BoundaryOutlet(0, 0, -1, 0.02),), "finite and nonnegative"),
+            ((BoundaryOutlet(0, 0, 2, float("inf")),), "finite and nonnegative"),
+        ):
+            with self.subTest(outlets=outlets):
+                with self.assertRaisesRegex(ValueError, expected):
+                    simulate_grid(
+                        ((0, 0, 0),) * 3, (0,), cell_area_m2=1, step_minutes=1,
+                        boundary_outlets=outlets,
+                    )
 
     def test_drain_stops_when_the_cell_is_empty(self):
         wet, dry = simulate_grid(

@@ -1,0 +1,11 @@
+{
+  "source": "Illustrative Pavana River outlet. The crest depth and capacity are assumed.",
+  "outlets": [
+    {
+      "latitude": 18.576517,
+      "longitude": 73.828112,
+      "crest_depth_cm": 2,
+      "max_flow_m3s": 0.02
+    }
+  ]
+}

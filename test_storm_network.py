@@ -1,6 +1,6 @@
 import unittest
 
-from grid import BoundaryInflow, simulate_grid
+from grid import BoundaryInflow, BoundaryOutlet, simulate_grid
 from storm_network import DrainageNetwork, Junction, Pipe
 
 
@@ -63,6 +63,23 @@ class StormNetworkTests(unittest.TestCase):
             first.upstream_l,
             second.stored_l + second.network_stored_l + first.drained_l + second.drained_l,
         )
+
+    def test_downstream_discharge_is_counted_separately_from_drainage(self):
+        first, second = simulate_grid(
+            ((0, 0),), (0, 0), cell_area_m2=1, step_minutes=1, network=self.network,
+            boundary_inflows=(BoundaryInflow(0, 0, (0.002, 0)),),
+            boundary_outlets=(BoundaryOutlet(0, 0, 0.5, 0.0002),),
+        )
+        self.assertEqual(first.downstream_l, 12)
+        self.assertGreater(second.drained_l, 0)
+        previous_l = 0.0
+        for step in (first, second):
+            storage_l = step.stored_l + step.network_stored_l
+            self.assertAlmostEqual(
+                previous_l + step.upstream_l,
+                storage_l + step.downstream_l + step.drained_l,
+            )
+            previous_l = storage_l
 
 
 if __name__ == "__main__":
