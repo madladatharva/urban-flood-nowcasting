@@ -113,7 +113,22 @@ curl --fail --location --globoff "${rain_url}[(18.55)][(73.85)]" \
 .venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv
 ```
 
-The commands write `outputs/pune_replay_depth.tif` and `outputs/pcmc_replay_depth.tif` with six half-hour depth layers each. These baselines apply the historical satellite rain uniformly within each pilot with no drains or upstream river inflow. Upstream flow is needed to represent the documented river flooding. The map and routing tools currently use the Kurla grid.
+The commands write `outputs/pune_replay_depth.tif` and `outputs/pcmc_replay_depth.tif` with six half-hour depth layers each. These baselines apply the historical satellite rain uniformly within each pilot with no drains or upstream river inflow. Upstream flow is needed to represent the documented river flooding.
+
+Download an OpenStreetMap extract for each pilot and use it to export the offline road maps. Omit `--roads` for a depth-only map.
+
+```sh
+curl --fail --location --compressed \
+  'https://api.openstreetmap.org/api/0.6/map.json?bbox=73.8174,18.4751,73.8266,18.4839' \
+  --output data/pune_osm_map.json
+curl --fail --location --compressed \
+  'https://api.openstreetmap.org/api/0.6/map.json?bbox=73.8194,18.5706,73.8286,18.5794' \
+  --output data/pcmc_osm_map.json
+.venv/bin/python replay_map.py --area pune --roads data/pune_osm_map.json
+.venv/bin/python replay_map.py --area pcmc --roads data/pcmc_osm_map.json
+```
+
+Open `outputs/pune_road_screening.html` or `outputs/pcmc_road_screening.html`. These maps use present-day road geometry with the historical rainfall replay. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Use the local routing API
 
@@ -132,6 +147,8 @@ curl 'http://127.0.0.1:8000/api/v1/routes?start=7380517077&end=13394483489&time=
 The response includes the shortest route and the screened alternative as GeoJSON lines with distances in metres. When the two nodes are connected but no route passes the screen, `alternative` is `null`. The default scenario is `baseline`. Request one of the listed times with a UTC offset or `Z`. Stop the local server with Ctrl+C.
 
 Add `--viewer` to the server command and open [the map on localhost](http://127.0.0.1:8000/) to select your own trip. Choose **Pick start** and **Pick end** and select the corresponding dots on the map. You can move from cell to cell with the arrow keys and select a nearby road node with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip.
+
+For the Pune and PCMC replays, start the server with `.venv/bin/python route_server.py --area pune --viewer` or `.venv/bin/python route_server.py --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
 
 ## Check a replay against flood observations
 

@@ -46,9 +46,15 @@ STUDY_AREAS = {
         Path("data/pune_region_copernicus.tif"), "2024-07-24T22:00:00Z",
     ),
 }
+DEFAULT_STUDY_AREA = STUDY_AREAS[DEFAULT_AREA]
 
 
-def study_grid_transform(area: StudyArea = STUDY_AREAS[DEFAULT_AREA]):
+def add_area_argument(parser: ArgumentParser) -> None:
+    parser.add_argument("--area", choices=STUDY_AREAS, default=DEFAULT_AREA,
+                        help="Pilot study area (default: Kurla, Mumbai)")
+
+
+def study_grid_transform(area: StudyArea = DEFAULT_STUDY_AREA):
     """Define the selected 30 m grid around the pilot centre."""
     longitude, latitude = area.centre
     eastings, northings = transform("EPSG:4326", STUDY_CRS, [longitude], [latitude])
@@ -61,7 +67,7 @@ def study_grid_transform(area: StudyArea = STUDY_AREAS[DEFAULT_AREA]):
     )
 
 
-def load_study_elevations(source_path: Path, area: StudyArea = STUDY_AREAS[DEFAULT_AREA]):
+def load_study_elevations(source_path: Path, area: StudyArea = DEFAULT_STUDY_AREA):
     """Read the selected 900 m square, resampled onto 30 m cells."""
     grid_transform = study_grid_transform(area)
     with rasterio.open(source_path) as source:
@@ -86,8 +92,7 @@ def load_study_elevations(source_path: Path, area: StudyArea = STUDY_AREAS[DEFAU
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--area", choices=STUDY_AREAS, default=DEFAULT_AREA,
-                        help="Pilot study area (default: Kurla, Mumbai)")
+    add_area_argument(parser)
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
     parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
     modes = parser.add_mutually_exclusive_group()

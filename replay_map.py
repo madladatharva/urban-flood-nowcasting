@@ -1,7 +1,8 @@
-"""Export the Kurla elevation and historical replay as an offline map."""
+"""Export a pilot's elevation and historical replay as an offline map."""
 
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
+from html import escape
 import json
 from math import isfinite
 from pathlib import Path
@@ -13,7 +14,9 @@ from rasterio.transform import xy
 from rasterio.warp import transform
 
 from rainfall import REPLAY_STEPS, STEP_MINUTES
-from real_terrain import load_study_elevations
+from real_terrain import (
+    DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS, StudyArea, add_area_argument, load_study_elevations,
+)
 from roads import read_osm, road_layer
 from routing import build_road_graph, route_comparison
 
@@ -28,15 +31,17 @@ def _timestamp(tags: dict[str, str], key: str) -> datetime:
     return result
 
 
-def read_replay(path: Path, shape: tuple[int, int], study_transform) -> dict:
+def read_replay(
+    path: Path, shape: tuple[int, int], study_transform, *, area: StudyArea = DEFAULT_STUDY_AREA,
+) -> dict:
     with rasterio.open(path) as replay:
         if (
             replay.crs is None
-            or replay.crs.to_epsg() != 32643
+            or replay.crs != STUDY_CRS
             or replay.shape != shape
             or not replay.transform.almost_equals(study_transform)
         ):
-            raise ValueError("The depth layers must match the extent and projection of the Kurla elevation grid.")
+            raise ValueError(f"The depth layers must match the extent and projection of {area.name}.")
         if replay.count != REPLAY_STEPS or any(unit != "cm" for unit in replay.units):
             raise ValueError("Expected six historical replay depth layers in centimetres.")
 
@@ -126,13 +131,16 @@ def map_data(
     comparison_path: Path | None = None,
     roads_path: Path | None = None,
     route_nodes: tuple[int, int] | None = None,
+    *,
+    area: StudyArea = DEFAULT_STUDY_AREA,
 ) -> dict:
-    elevations, study_transform = load_study_elevations(elevation_path)
-    baseline = read_replay(replay_path, elevations.shape, study_transform)
+    elevations, study_transform = load_study_elevations(elevation_path, area)
+    baseline = read_replay(replay_path, elevations.shape, study_transform, area=area)
     rows, columns = np.indices(elevations.shape)
     eastings, northings = xy(study_transform, rows.ravel(), columns.ravel())
-    longitudes, latitudes = transform("EPSG:32643", "EPSG:4326", eastings, northings)
+    longitudes, latitudes = transform(STUDY_CRS, "EPSG:4326", eastings, northings)
     data = {
+        "study_area": area.name,
         "start": baseline["start"],
         "inlets": baseline["inlets"],
         "pipes": baseline["pipes"],
@@ -145,7 +153,7 @@ def map_data(
         "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
     }
     if comparison_path:
-        comparison = read_replay(comparison_path, elevations.shape, study_transform)
+        comparison = read_replay(comparison_path, elevations.shape, study_transform, area=area)
         validate_replay_comparison(baseline, comparison)
         data["comparison"] = {
             key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
@@ -153,14 +161,14 @@ def map_data(
     if roads_path:
         with roads_path.open(encoding="utf-8") as source:
             data["roads"] = road_layer(
-                source, crs="EPSG:32643", grid_transform=study_transform, shape=elevations.shape
+                source, crs=STUDY_CRS, grid_transform=study_transform, shape=elevations.shape
             )
     if route_nodes:
         if roads_path is None:
             raise ValueError("A route comparison needs OpenStreetMap road data.")
         with roads_path.open(encoding="utf-8") as source:
             graph = build_road_graph(
-                read_osm(source), crs="EPSG:32643", grid_transform=study_transform, shape=elevations.shape
+                read_osm(source), crs=STUDY_CRS, grid_transform=study_transform, shape=elevations.shape
             )
         scenarios = [data["frames"]]
         if "comparison" in data:
@@ -171,6 +179,7 @@ def map_data(
 
 def render_map_html(data: dict) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
+    template = template.replace("__STUDY_AREA__", escape(data["study_area"]))
     script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     return template.replace("__ROUTE_PICKER_JS__", script, 1).replace("__REPLAY_DATA__", encoded, 1)
@@ -178,28 +187,32 @@ def render_map_html(data: dict) -> str:
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
-    parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
+    add_area_argument(parser)
+    parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
+    parser.add_argument("--replay", type=Path, help="Override the baseline replay for this pilot")
     parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with drainage enabled")
     parser.add_argument("--roads", type=Path, help="OpenStreetMap map extract in JSON format")
     parser.add_argument("--route", type=int, nargs=2, metavar=("START_NODE", "END_NODE"),
                         help="Compare routes between two OpenStreetMap road node IDs")
     parser.add_argument("--output", type=Path, help="Path for the resulting offline map")
     args = parser.parse_args()
-    default_output = "kurla_replay_map.html"
+    area = STUDY_AREAS[args.area]
+    elevation_path = args.elevation or area.elevation_path
+    replay_path = args.replay or Path(f"outputs/{args.area}_replay_depth.tif")
+    output_kind = "replay_map"
     if args.route:
-        default_output = "kurla_route_comparison.html"
+        output_kind = "route_comparison"
     elif args.roads:
-        default_output = "kurla_road_screening.html"
+        output_kind = "road_screening"
     elif args.compare_replay:
-        default_output = "kurla_drainage_comparison.html"
-    output_path = args.output or Path("outputs", default_output)
-    protected = (args.elevation, args.replay, args.compare_replay, args.roads, TEMPLATE, ROUTE_PICKER)
+        output_kind = "drainage_comparison"
+    output_path = args.output or Path(f"outputs/{args.area}_{output_kind}.html")
+    protected = (elevation_path, replay_path, args.compare_replay, args.roads, TEMPLATE, ROUTE_PICKER)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
-        data = map_data(args.elevation, args.replay, args.compare_replay, args.roads,
-                        tuple(args.route) if args.route else None)
+        data = map_data(elevation_path, replay_path, args.compare_replay, args.roads,
+                        tuple(args.route) if args.route else None, area=area)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(render_map_html(data), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:
