@@ -130,6 +130,23 @@ curl --fail --location --compressed \
 
 Open `outputs/pune_road_screening.html` or `outputs/pcmc_road_screening.html`. These maps use present-day road geometry with the historical rainfall replay. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 
+## Add upstream inflow to a historical replay
+
+`--inflow` adds water at an edge cell before each routing step. Set `start_utc` to the replay start with a UTC offset. Give each entry its latitude and longitude inside an edge cell and six `flow_m3s` values in interval order. Each rate is the average cubic metres per second over one half hour. For example, 0.04 m³/s adds 72,000 litres in 30 minutes. Include a `source` that identifies the data or labels the rates as illustrative.
+
+```sh
+.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv \
+  --inflow examples/pune_illustrative_inflow.json
+.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv \
+  --inflow examples/pcmc_illustrative_inflow.json
+.venv/bin/python replay_map.py --area pune --replay outputs/pune_replay_inflow_depth.tif \
+  --output outputs/pune_inflow_map.html
+.venv/bin/python replay_map.py --area pcmc --replay outputs/pcmc_replay_inflow_depth.tif \
+  --output outputs/pcmc_inflow_map.html
+```
+
+These examples use assumed rates at edge cells near the mapped Mutha and Pavana channels. The GeoTIFF records rainfall, upstream inflow, drain discharge, and surface and pipe storage in litres for each interval. The map shows the inflow source and interval volume. The model lacks a downstream surface outlet, so water can accumulate inside the grid. Reconstructing the actual event requires time-stamped river inputs and a way for water to leave downstream.
+
 ## Use the local routing API
 
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.

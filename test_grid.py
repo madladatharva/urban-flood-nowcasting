@@ -1,6 +1,6 @@
 import unittest
 
-from grid import simulate_grid
+from grid import BoundaryInflow, simulate_grid
 
 
 class GridSimulationTests(unittest.TestCase):
@@ -25,6 +25,39 @@ class GridSimulationTests(unittest.TestCase):
             step_minutes=15,
         )
         self.assertEqual(step.depth_cm, ((0, 1.5, 1), (1.5, 1, 1)))
+
+    def test_upstream_inflow_is_added_at_the_edge_before_routing_and_draining(self):
+        wet, dry = simulate_grid(
+            ((0, 0),), (1, 0),
+            cell_area_m2=1, step_minutes=1,
+            boundary_inflows=(BoundaryInflow(0, 0, (0.002, 0)),),
+            drain_capacity_lph=((0, 360),),
+        )
+        self.assertEqual((wet.upstream_l, dry.upstream_l), (120, 0))
+        self.assertEqual(wet.depth_cm, ((10.6, 1),))
+        previous_l = 0
+        for step in (wet, dry):
+            self.assertAlmostEqual(
+                previous_l + step.rain_l + step.upstream_l,
+                step.stored_l + step.drained_l,
+            )
+            previous_l = step.stored_l
+
+    def test_upstream_flow_requires_edge_cells_and_one_valid_rate_per_step(self):
+        first = BoundaryInflow(0, 0, (0.002,))
+        for inflows, expected in (
+            ((BoundaryInflow(1, 1, (0.002,)),), "on the grid edge"),
+            ((first, first), "listed more than once"),
+            ((BoundaryInflow(0, 0, (0.002, 0)),), "one rate per step"),
+            ((BoundaryInflow(0, 0, (-0.002,)),), "finite and nonnegative"),
+            ((BoundaryInflow(0, 0, (float("nan"),)),), "finite and nonnegative"),
+        ):
+            with self.subTest(inflows=inflows):
+                with self.assertRaisesRegex(ValueError, expected):
+                    simulate_grid(
+                        ((0, 0, 0),) * 3, (0,),
+                        cell_area_m2=1, step_minutes=1, boundary_inflows=inflows,
+                    )
 
     def test_basin_storm_balances_at_every_step(self):
         steps = simulate_grid(

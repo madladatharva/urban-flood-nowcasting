@@ -1,0 +1,11 @@
+{
+  "source": "Illustrative Pavana River inflow. The rates are assumed.",
+  "start_utc": "2024-07-24T22:00:00Z",
+  "entries": [
+    {
+      "latitude": 18.578910,
+      "longitude": 73.820704,
+      "flow_m3s": [0.03, 0.06, 0.09, 0.12, 0.09, 0.06]
+    }
+  ]
+}

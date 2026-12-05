@@ -20,7 +20,7 @@ class Inlet:
     capacity_lps: float
 
 
-def _grid_cell(name, latitude, longitude, *, crs, grid_transform, shape):
+def grid_cell(name, latitude, longitude, *, crs, grid_transform, shape):
     if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
         raise ValueError(f"Invalid latitude or longitude for {name}.")
     xs, ys = transform("EPSG:4326", crs, [longitude], [latitude])
@@ -50,7 +50,7 @@ def read_inlets(source: TextIO, *, crs, grid_transform, shape) -> list[Inlet]:
         if not isfinite(capacity) or capacity < 0:
             raise ValueError(f"Inlet capacity on row {line} must be finite and nonnegative.")
 
-        row, column = _grid_cell(
+        row, column = grid_cell(
             f"Inlet {name}", latitude, longitude, crs=crs, grid_transform=grid_transform, shape=shape
         )
         inlets.append(Inlet(name, row, column, capacity))
@@ -81,7 +81,7 @@ def read_network(source: TextIO, *, crs, grid_transform, shape) -> DrainageNetwo
             raise ValueError("Each junction needs a name, coordinates, inlet capacity and storage.") from error
         if not isinstance(name, str) or not name.strip():
             raise ValueError("Each junction needs a nonempty name.")
-        row, column = _grid_cell(
+        row, column = grid_cell(
             f"Junction {name}", latitude, longitude, crs=crs, grid_transform=grid_transform, shape=shape
         )
         junctions.append(Junction(name, row, column, inlet_lps, storage_l))

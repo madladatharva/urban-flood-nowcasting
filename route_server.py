@@ -53,9 +53,10 @@ class RouteReplay:
     coordinates: dict[int, tuple[float, float]]
     scenarios: dict[str, dict[datetime, list[float]]]
     study_area: str = DEFAULT_STUDY_AREA.name
+    upstream_inflow_source: str | None = None
 
     def metadata(self) -> dict:
-        return {
+        metadata = {
             "study_area": self.study_area,
             "valid_times_utc": [utc_stamp(time) for time in self.scenarios["baseline"]],
             "scenarios": list(self.scenarios),
@@ -63,6 +64,9 @@ class RouteReplay:
             "notice": MODEL_NOTICE,
             "road_attribution": ROAD_ATTRIBUTION,
         }
+        if self.upstream_inflow_source:
+            metadata["upstream_inflow_source"] = self.upstream_inflow_source
+        return metadata
 
     def nodes(self) -> dict:
         return {
@@ -160,6 +164,7 @@ def load_route_replay(
     longitudes, latitudes = transform(STUDY_CRS, "EPSG:4326", xs, ys)
     return RouteReplay(
         study_area=area.name,
+        upstream_inflow_source=initial["upstream_inflow_source"],
         graph=graph,
         coordinates={
             node: (round(lon, 6), round(lat, 6))

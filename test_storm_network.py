@@ -1,6 +1,6 @@
 import unittest
 
-from grid import simulate_grid
+from grid import BoundaryInflow, simulate_grid
 from storm_network import DrainageNetwork, Junction, Pipe
 
 
@@ -48,6 +48,21 @@ class StormNetworkTests(unittest.TestCase):
         ambiguous = DrainageNetwork(self.network.junctions, (Pipe(0, 1, 1), Pipe(0, None, 1)))
         with self.assertRaisesRegex(ValueError, "one outgoing pipe"):
             simulate_grid(((0, 0),), (1,), cell_area_m2=1, step_minutes=1, network=ambiguous)
+
+    def test_upstream_water_is_counted_across_surface_pipes_and_outfall(self):
+        first, second = simulate_grid(
+            ((0, 0),), (0, 0),
+            cell_area_m2=1, step_minutes=1, network=self.network,
+            boundary_inflows=(BoundaryInflow(0, 0, (0.002, 0)),),
+        )
+        self.assertEqual(first.upstream_l, 120)
+        self.assertGreater(first.network_stored_l, 0)
+        self.assertGreater(first.overflow_l, 0)
+        self.assertGreater(second.drained_l, 0)
+        self.assertAlmostEqual(
+            first.upstream_l,
+            second.stored_l + second.network_stored_l + first.drained_l + second.drained_l,
+        )
 
 
 if __name__ == "__main__":

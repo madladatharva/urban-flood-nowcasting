@@ -16,6 +16,7 @@ from rasterio.warp import transform
 
 from drainage import capacity_grid_lph, read_inlets, read_network
 from grid import simulate_grid
+from inflow import read_inflow
 from rainfall import STEP_MINUTES, read_imerg_replay
 
 STUDY_CRS = "EPSG:32643"  # WGS 84 / UTM zone 43N, in metres
@@ -95,6 +96,7 @@ def main() -> None:
     add_area_argument(parser)
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
     parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
+    parser.add_argument("--inflow", type=Path, help="JSON of prescribed upstream flows for the replay")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--inlets", type=Path, help="CSV of independent inlet sinks")
     modes.add_argument("--network", type=Path, help="JSON of junctions, pipes and an outfall")
@@ -103,13 +105,17 @@ def main() -> None:
     args = parser.parse_args()
     if args.start_utc and not args.rainfall:
         parser.error("--start-utc requires --rainfall.")
+    if args.inflow and not args.rainfall:
+        parser.error("--inflow requires --rainfall to define the historical intervals.")
     area = STUDY_AREAS[args.area]
     elevation_path = args.elevation or area.elevation_path
-    suffix = ("_replay" if args.rainfall else "") + (
-        "_network" if args.network else "_drained" if args.inlets else ""
+    suffix = (
+        ("_replay" if args.rainfall else "")
+        + ("_inflow" if args.inflow else "")
+        + ("_network" if args.network else "_drained" if args.inlets else "")
     )
     output_path = args.output or Path(f"outputs/{args.area}{suffix}_depth.tif")
-    inputs = (elevation_path, args.rainfall, args.inlets, args.network)
+    inputs = (elevation_path, args.rainfall, args.inflow, args.inlets, args.network)
     if any(path and path.resolve() == output_path.resolve() for path in inputs):
         parser.error("The output path must differ from the input files.")
     if not elevation_path.is_file():
@@ -117,6 +123,7 @@ def main() -> None:
     replay = None
     inlets = []
     network = None
+    inflow_source, boundary_inflows = None, ()
     rain_mm_per_step = (12, 8, 0, 0, 0, 0)
     step_minutes = 15
     try:
@@ -130,6 +137,12 @@ def main() -> None:
             rain_mm_per_step = replay.depths_mm
             step_minutes = STEP_MINUTES
         elevations, grid_transform = load_study_elevations(elevation_path, area)
+        if args.inflow:
+            with args.inflow.open(encoding="utf-8") as source:
+                inflow_source, boundary_inflows = read_inflow(
+                    source, start_utc=replay.start_utc, crs=STUDY_CRS,
+                    grid_transform=grid_transform, shape=elevations.shape,
+                )
         if args.inlets:
             with args.inlets.open(newline="", encoding="utf-8") as source:
                 inlets = read_inlets(
@@ -140,17 +153,18 @@ def main() -> None:
                 network = read_network(
                     source, crs=STUDY_CRS, grid_transform=grid_transform, shape=elevations.shape
                 )
+        steps = simulate_grid(
+            elevations.tolist(),
+            rain_mm_per_step,
+            cell_area_m2=CELL_SIZE_M ** 2,
+            step_minutes=step_minutes,
+            drain_capacity_lph=capacity_grid_lph(inlets, elevations.shape) if inlets else None,
+            network=network,
+            boundary_inflows=boundary_inflows,
+        )
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
 
-    steps = simulate_grid(
-        elevations.tolist(),
-        rain_mm_per_step,
-        cell_area_m2=CELL_SIZE_M ** 2,
-        step_minutes=step_minutes,
-        drain_capacity_lph=capacity_grid_lph(inlets, elevations.shape) if inlets else None,
-        network=network,
-    )
     final = steps[-1]
     output_steps = steps if replay else [final]
     drainage_kind = "network" if network else "inlets" if inlets else "none"
@@ -159,6 +173,7 @@ def main() -> None:
         "inlets": "illustrative inlet sinks",
         "none": "no drains",
     }[drainage_kind]
+    boundary_label = "upstream inflow; no surface outlet" if inflow_source else "closed boundary"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
         output_path,
@@ -177,7 +192,8 @@ def main() -> None:
             output.set_band_description(band, f"Simulated water depth after {step.elapsed_minutes:g} minutes")
             output.set_band_unit(band, "cm")
             output.update_tags(
-                band, drained_l=step.drained_l, stored_l=step.stored_l,
+                band, rain_l=step.rain_l, upstream_l=step.upstream_l,
+                drained_l=step.drained_l, stored_l=step.stored_l,
                 network_stored_l=step.network_stored_l, overflow_l=step.overflow_l,
             )
             if replay:
@@ -189,11 +205,16 @@ def main() -> None:
             study_area=area.name,
             study_area_id=args.area,
             scenario=("historical satellite rainfall replay" if replay else "synthetic rainfall")
-            + f"; closed boundary; {drainage_label}",
+            + f"; {boundary_label}; {drainage_label}",
             drainage_kind=drainage_kind,
             inlets=json.dumps([asdict(node) for node in (network.junctions if network else inlets)]),
             pipes=json.dumps([asdict(pipe) for pipe in network.pipes] if network else []),
         )
+        if inflow_source:
+            output.update_tags(
+                upstream_inflow_source=inflow_source,
+                upstream_inflow_entries=json.dumps([asdict(entry) for entry in boundary_inflows]),
+            )
         if replay:
             output.update_tags(
                 rainfall_source="NASA GPM IMERG Final V07 via NOAA ERDDAP",
@@ -213,6 +234,8 @@ def main() -> None:
         f"{rain_label}: {sum(rain_mm_per_step):g} mm;"
         f" water stored at {final.elapsed_minutes:g} min: {final.stored_l:,.0f} L"
     )
+    if inflow_source:
+        print(f"Upstream inflow: {sum(step.upstream_l for step in steps):,.0f} L. {inflow_source}")
     if inlets:
         print(f"{len(inlets)} illustrative inlets removed {sum(step.drained_l for step in steps):,.0f} L.")
     if network:

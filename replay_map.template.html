@@ -92,6 +92,7 @@
       <h1>__STUDY_AREA__ flood replay</h1>
       <p id="event-date"></p>
       <p class="note" id="scenario-note">Simulated depths from local satellite rainfall and elevation. The replay has no drains or upstream river inflow. Depths need local validation.</p>
+      <p class="note" id="upstream-source" hidden></p>
     </header>
     <div class="layout">
       <figure>
@@ -130,6 +131,7 @@
           <h2>Current interval</h2>
           <dl>
             <div><dt>Satellite rainfall</dt><dd id="rain"></dd></div>
+            <div id="upstream-row" hidden><dt>Upstream inflow</dt><dd id="upstream"></dd></div>
             <div><dt>Deepest modelled cell</dt><dd id="peak"></dd></div>
             <div id="drained-row" hidden><dt id="drained-label">Water removed by inlets</dt><dd id="drained"></dd></div>
             <div id="network-storage-row" hidden><dt>Stored in junctions</dt><dd id="network-storage"></dd></div>
@@ -256,6 +258,12 @@
     inletSwatch.className = "swatch inlet-swatch";
     inletKey.append(inletSwatch, inletLabel);
     id("legend").appendChild(inletKey);
+    if (data.upstream_inflow_source) {
+      id("scenario-note").textContent = "Simulated depths from satellite rainfall and prescribed upstream inflow. Surface water has no downstream outlet in this demo.";
+      id("upstream-source").textContent = data.upstream_inflow_source;
+      id("upstream-source").hidden = false;
+      id("upstream-row").hidden = false;
+    }
     if (data.comparison) {
       id("scenario-control").hidden = false;
       if (data.comparison.drainage_kind === "network") {
@@ -504,6 +512,7 @@
       id("interval").textContent = time(intervalStart) + "–" + time(frame.time) + " · Interval " + (frameIndex + 1) + " of " + data.frames.length;
       slider.setAttribute("aria-valuetext", calendar.format(new Date(frame.time)) + " " + time(frame.time) + " IST");
       id("rain").textContent = frame.rain_mm.toFixed(2) + " mm";
+      if (data.upstream_inflow_source) id("upstream").textContent = litres.format(frame.upstream_l) + " L";
       id("peak").textContent = Math.max(...frame.depth_cm).toFixed(2) + " cm";
       inletKey.hidden = !scenario.inlets.length;
       inletLabel.textContent = network ? "Illustrative junction (dashed line: pipe)" : "Illustrative inlet";

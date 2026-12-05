@@ -18,6 +18,39 @@ class GridStep:
     depth_cm: tuple[tuple[float, ...], ...]
     network_stored_l: float = 0.0
     overflow_l: float = 0.0
+    upstream_l: float = 0.0
+
+
+@dataclass(frozen=True)
+class BoundaryInflow:
+    """One average flow rate in cubic metres per second for each step at an edge cell."""
+
+    row: int
+    column: int
+    flow_m3s: tuple[float, ...]
+
+
+def _boundary_volumes(
+    inflows: Sequence[BoundaryInflow], rows: int, columns: int, steps: int, step_minutes: float,
+) -> dict[int, tuple[float, ...]]:
+    volumes_by_cell = {}
+    litres_per_rate = step_minutes * 60 * 1000
+    for entry in inflows:
+        row, column = entry.row, entry.column
+        if not (0 <= row < rows and 0 <= column < columns) or (
+            row not in (0, rows - 1) and column not in (0, columns - 1)
+        ):
+            raise ValueError(f"Upstream inflow cell ({row}, {column}) must be on the grid edge.")
+        cell = row * columns + column
+        if cell in volumes_by_cell:
+            raise ValueError(f"Upstream inflow cell ({row}, {column}) is listed more than once.")
+        if len(entry.flow_m3s) != steps:
+            raise ValueError(f"Upstream inflow cell ({row}, {column}) needs one rate per step.")
+        volumes = tuple(rate * litres_per_rate for rate in entry.flow_m3s)
+        if any(not isfinite(volume) or volume < 0 for volume in volumes):
+            raise ValueError("Upstream flow rates and volumes must be finite and nonnegative.")
+        volumes_by_cell[cell] = volumes
+    return volumes_by_cell
 
 
 def _route_water(
@@ -64,8 +97,9 @@ def simulate_grid(
     step_minutes: float,
     drain_capacity_lph: Sequence[Sequence[float]] | None = None,
     network: DrainageNetwork | None = None,
+    boundary_inflows: Sequence[BoundaryInflow] = (),
 ) -> list[GridStep]:
-    """Start dry, apply uniform rain, route once, then drain during each step."""
+    """Start dry, add rain and prescribed edge inflow, route once, then drain."""
     if not elevations_m or not elevations_m[0]:
         raise ValueError("elevations_m must be a nonempty rectangular grid")
     rows, columns = len(elevations_m), len(elevations_m[0])
@@ -95,7 +129,14 @@ def simulate_grid(
             raise ValueError("drain capacities must be finite and nonnegative")
         drain_limits_l = [rate * (step_minutes / 60) for rate in capacities_lph]
 
-    # Visit every shared edge once. The outside boundary is closed.
+    boundary_volumes = {}
+    if boundary_inflows:
+        rainfall_mm_per_step = tuple(rainfall_mm_per_step)
+        boundary_volumes = _boundary_volumes(
+            boundary_inflows, rows, columns, len(rainfall_mm_per_step), step_minutes,
+        )
+
+    # Visit every shared edge once. There is no surface outflow across the grid edge.
     neighbours = []
     for row in range(rows):
         for column in range(columns):
@@ -113,6 +154,11 @@ def simulate_grid(
             raise ValueError(f"rainfall at step {step} must be finite and nonnegative")
         rain_per_cell_l = rain_mm * cell_area_m2
         available_l = [water + rain_per_cell_l for water in stored_l]
+        upstream_l = 0.0
+        for cell, volumes in boundary_volumes.items():
+            volume_l = volumes[step - 1]
+            available_l[cell] += volume_l
+            upstream_l += volume_l
         routed_l = _route_water(available_l, ground_m, neighbours, cell_area_m2)
         if network is not None:
             drainage = network.step(routed_l, junctions_l, columns=columns, step_minutes=step_minutes)
@@ -137,6 +183,7 @@ def simulate_grid(
             depth_cm=depths_cm,
             network_stored_l=sum(junctions_l),
             overflow_l=overflow_l,
+            upstream_l=upstream_l,
         ))
     return steps
 
