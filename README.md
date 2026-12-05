@@ -88,6 +88,33 @@ Generate a route comparison for one demo trip between two OpenStreetMap road nod
 
 Open `outputs/kurla_route_comparison.html`. The shortest route minimizes mapped length. The alternative also excludes road edges that cross model cells at or above 10 cm, plus separate levels where the model cannot estimate road depth. Routes stay inside the study square and use shared road nodes, mapped one-way directions, and basic motor access tags. The demo does not apply turn restrictions, verified closures, or changing conditions over the duration of a trip.
 
+## Replay the Pune and Pimpri-Chinchwad pilots
+
+Pass `--area` to select a pilot. Each pilot uses a 900 m square of 30 m cells. The original Mumbai commands select `kurla` by default.
+
+| Area | Centre | Historical rainfall window (IST) |
+| --- | --- | --- |
+| `pune` | Sinhagad Road, 18.4795° N, 73.8220° E | 25 July 2024, 03:30–06:30 |
+| `pcmc` | Old Sangvi, 18.5750° N, 73.8240° E | 25 July 2024, 03:30–06:30 |
+
+Download the shared Copernicus DEM GLO-30 tile (2021 release, N18 E073, same licence and attribution as the Kurla tile) and [NASA IMERG Final V07 samples via NOAA](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html). The pilots use separate IMERG cells.
+
+```sh
+mkdir -p data
+curl --fail --location \
+  'https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N18_00_E073_00_DEM/Copernicus_DSM_COG_10_N18_00_E073_00_DEM.tif' \
+  --output data/pune_region_copernicus.tif
+rain_url='https://erddap.aoml.noaa.gov/hdb/erddap/griddap/precipitation_2024_v07.csv?precipitation[(2024-07-24T22:00:00Z):1:(2024-07-25T00:30:00Z)]'
+curl --fail --location --globoff "${rain_url}[(18.45)][(73.85)]" \
+  --output data/pune_imerg_2024-07-25.csv
+curl --fail --location --globoff "${rain_url}[(18.55)][(73.85)]" \
+  --output data/pcmc_imerg_2024-07-25.csv
+.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv
+.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv
+```
+
+The commands write `outputs/pune_replay_depth.tif` and `outputs/pcmc_replay_depth.tif` with six half-hour depth layers each. These baselines apply the historical satellite rain uniformly within each pilot with no drains or upstream river inflow. Upstream flow is needed to represent the documented river flooding. The map and routing tools currently use the Kurla grid.
+
 ## Use the local routing API
 
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.

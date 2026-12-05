@@ -1,7 +1,7 @@
-"""Run the grid prototype on a Copernicus elevation crop near Kurla, Mumbai."""
+"""Run the grid prototype on a Copernicus elevation crop for a selected pilot."""
 
 from argparse import ArgumentParser
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -18,16 +18,39 @@ from drainage import capacity_grid_lph, read_inlets, read_network
 from grid import simulate_grid
 from rainfall import STEP_MINUTES, read_imerg_replay
 
-STUDY_CENTRE = (72.8825, 19.0630)  # Longitude, latitude
 STUDY_CRS = "EPSG:32643"  # WGS 84 / UTM zone 43N, in metres
 CELL_SIZE_M = 30
 CELLS_PER_SIDE = 30
-DEFAULT_REPLAY_START = "2024-07-07T20:30:00Z"
+DEFAULT_AREA = "kurla"
 
 
-def study_grid_transform():
-    """Define the shared origin and cell size for the Kurla grid."""
-    longitude, latitude = STUDY_CENTRE
+@dataclass(frozen=True)
+class StudyArea:
+    name: str
+    centre: tuple[float, float]  # Longitude, latitude
+    elevation_path: Path
+    replay_start_utc: str
+
+
+STUDY_AREAS = {
+    "kurla": StudyArea(
+        "Kurla, Mumbai", (72.8825, 19.0630),
+        Path("data/kurla_copernicus.tif"), "2024-07-07T20:30:00Z",
+    ),
+    "pune": StudyArea(
+        "Sinhagad Road, Pune", (73.8220, 18.4795),
+        Path("data/pune_region_copernicus.tif"), "2024-07-24T22:00:00Z",
+    ),
+    "pcmc": StudyArea(
+        "Old Sangvi, Pimpri-Chinchwad", (73.8240, 18.5750),
+        Path("data/pune_region_copernicus.tif"), "2024-07-24T22:00:00Z",
+    ),
+}
+
+
+def study_grid_transform(area: StudyArea = STUDY_AREAS[DEFAULT_AREA]):
+    """Define the selected 30 m grid around the pilot centre."""
+    longitude, latitude = area.centre
     eastings, northings = transform("EPSG:4326", STUDY_CRS, [longitude], [latitude])
     half_width_m = CELL_SIZE_M * CELLS_PER_SIDE / 2
     return from_origin(
@@ -38,9 +61,9 @@ def study_grid_transform():
     )
 
 
-def load_study_elevations(source_path: Path):
-    """Read a 900 m square, resampled onto equal-area 30 m cells."""
-    grid_transform = study_grid_transform()
+def load_study_elevations(source_path: Path, area: StudyArea = STUDY_AREAS[DEFAULT_AREA]):
+    """Read the selected 900 m square, resampled onto 30 m cells."""
+    grid_transform = study_grid_transform(area)
     with rasterio.open(source_path) as source:
         if source.count != 1 or source.crs is None:
             raise ValueError("Expected a single-band elevation raster with a coordinate system.")
@@ -63,25 +86,29 @@ def load_study_elevations(source_path: Path):
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--elevation", type=Path, default=Path("data/kurla_copernicus.tif"))
+    parser.add_argument("--area", choices=STUDY_AREAS, default=DEFAULT_AREA,
+                        help="Pilot study area (default: Kurla, Mumbai)")
+    parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
     parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--inlets", type=Path, help="CSV of independent inlet sinks")
     modes.add_argument("--network", type=Path, help="JSON of junctions, pipes and an outfall")
-    parser.add_argument("--start-utc", help=f"Replay start time (default: {DEFAULT_REPLAY_START})")
+    parser.add_argument("--start-utc", help="Override the historical replay start for this pilot")
     parser.add_argument("--output", type=Path, help="Path for the resulting GeoTIFF")
     args = parser.parse_args()
     if args.start_utc and not args.rainfall:
         parser.error("--start-utc requires --rainfall.")
+    area = STUDY_AREAS[args.area]
+    elevation_path = args.elevation or area.elevation_path
     suffix = ("_replay" if args.rainfall else "") + (
         "_network" if args.network else "_drained" if args.inlets else ""
     )
-    output_path = args.output or Path(f"outputs/kurla{suffix}_depth.tif")
-    inputs = (args.elevation, args.rainfall, args.inlets, args.network)
+    output_path = args.output or Path(f"outputs/{args.area}{suffix}_depth.tif")
+    inputs = (elevation_path, args.rainfall, args.inlets, args.network)
     if any(path and path.resolve() == output_path.resolve() for path in inputs):
         parser.error("The output path must differ from the input files.")
-    if not args.elevation.is_file():
-        parser.error(f"Elevation tile missing at {args.elevation}. See the README to download it.")
+    if not elevation_path.is_file():
+        parser.error(f"Elevation tile missing at {elevation_path}. See the README to download it.")
     replay = None
     inlets = []
     network = None
@@ -89,15 +116,15 @@ def main() -> None:
     step_minutes = 15
     try:
         if args.rainfall:
-            start = datetime.fromisoformat(args.start_utc or DEFAULT_REPLAY_START)
+            start = datetime.fromisoformat(args.start_utc or area.replay_start_utc)
             with args.rainfall.open(newline="", encoding="utf-8") as source:
                 replay = read_imerg_replay(source, start)
-            longitude, latitude = STUDY_CENTRE
+            longitude, latitude = area.centre
             if abs(replay.latitude - latitude) > 0.05 or abs(replay.longitude - longitude) > 0.05:
-                raise ValueError("The selected IMERG cell does not cover the centre of the Kurla study area.")
+                raise ValueError(f"The selected IMERG cell does not cover the centre of {area.name}.")
             rain_mm_per_step = replay.depths_mm
             step_minutes = STEP_MINUTES
-        elevations, grid_transform = load_study_elevations(args.elevation)
+        elevations, grid_transform = load_study_elevations(elevation_path, area)
         if args.inlets:
             with args.inlets.open(newline="", encoding="utf-8") as source:
                 inlets = read_inlets(
@@ -154,6 +181,8 @@ def main() -> None:
                     band, valid_time_utc=valid_time.isoformat(), rainfall_mm=replay.depths_mm[band - 1]
                 )
         output.update_tags(
+            study_area=area.name,
+            study_area_id=args.area,
             scenario=("historical satellite rainfall replay" if replay else "synthetic rainfall")
             + f"; closed boundary; {drainage_label}",
             drainage_kind=drainage_kind,
@@ -168,7 +197,7 @@ def main() -> None:
                 replay_start_utc=replay.start_utc.isoformat(),
             )
 
-    print(f"Kurla, Mumbai | {CELLS_PER_SIDE} × {CELLS_PER_SIDE} cells at {CELL_SIZE_M} m")
+    print(f"{area.name} | {CELLS_PER_SIDE} × {CELLS_PER_SIDE} cells at {CELL_SIZE_M} m")
     print(f"Elevation range: {elevations.min():.1f} to {elevations.max():.1f} m")
     if replay:
         print(f"NASA IMERG cell: {replay.latitude:g}° N, {replay.longitude:g}° E")
