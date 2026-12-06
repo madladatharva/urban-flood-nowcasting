@@ -1,4 +1,4 @@
-"""Build the next three-hour NOAA GFS forecast maps for all three pilots."""
+"""Build three-hour NOAA GFS forecast maps for all three pilots."""
 
 from argparse import ArgumentParser
 from datetime import UTC, datetime, timedelta
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from rasterio.errors import RasterioError
 
-from gfs_forecast import HORIZON_HOURS, ForecastUnavailable, download_forecasts, run_name, save_forecasts
+from gfs_forecast import HORIZON_HOURS, ForecastUnavailable, download_forecasts, run_name, save_forecasts, utc_hour
 from real_terrain import STUDY_AREAS
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -34,7 +34,9 @@ def latest_forecast(now: datetime, start: datetime) -> tuple[datetime, dict[str,
     raise ForecastUnavailable("None of the four latest NOAA GFS cycles serves the full forecast window yet.")
 
 
-def write_index(folder: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict]) -> None:
+def write_index(
+    folder: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict], *, archive: bool,
+) -> None:
     end = start + timedelta(hours=HORIZON_HOURS)
     window = f"{start.astimezone(IST):%d %b %Y, %H:%M} to {end.astimezone(IST):%d %b %Y, %H:%M} IST"
     entries = []
@@ -42,13 +44,14 @@ def write_index(folder: Path, cycle: datetime, start: datetime, forecasts: dict[
         rain = sum(slot["rain_mm"] for slot in forecasts[area_id]["intervals"])
         entries.append(f'<li><a href="{area_id}.html">{escape(area.name)}</a> · {rain:g} mm forecast rain</li>')
     links = "\n".join(entries)
+    title = "Archived three-hour flood forecast maps" if archive else "Three-hour flood forecast maps"
     (folder / "index.html").write_text(
         f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Three-hour flood forecast maps</title>
+  <title>{title}</title>
   <style>
     body {{ max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }}
     h1 {{ line-height: 1.2; }}
@@ -56,7 +59,7 @@ def write_index(folder: Path, cycle: datetime, start: datetime, forecasts: dict[
 </head>
 <body>
   <main>
-    <h1>Three-hour flood forecast maps</h1>
+    <h1>{title}</h1>
     <p>{window}</p>
     <p>Rain source is NOAA GFS ({cycle:%d %b %Y, %H:%M} UTC model cycle).</p>
     <ul>
@@ -71,7 +74,10 @@ def write_index(folder: Path, cycle: datetime, start: datetime, forecasts: dict[
     )
 
 
-def build_maps(output: Path, forecast_dir: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict]) -> Path:
+def build_maps(
+    output: Path, forecast_dir: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict],
+    *, archive: bool = False,
+) -> Path:
     expected = ["index.html"]
     for area_id in STUDY_AREAS:
         expected.extend((f"{area_id}.tif", f"{area_id}.html"))
@@ -99,7 +105,7 @@ def build_maps(output: Path, forecast_dir: Path, cycle: datetime, start: datetim
                  "--output", str(staging / f"{area_id}.html"), *road_args],
                 check=True, stdout=subprocess.DEVNULL,
             )
-        write_index(staging, cycle, start, forecasts)
+        write_index(staging, cycle, start, forecasts, archive=archive)
         try:
             staging.rename(output)
         except OSError as error:
@@ -110,16 +116,27 @@ def build_maps(output: Path, forecast_dir: Path, cycle: datetime, start: datetim
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--cycle-utc", type=utc_hour, help="Model run to replay from the NOAA archive")
+    parser.add_argument("--start-utc", type=utc_hour, help="First hour of the archive forecast window")
+    args = parser.parse_args()
+    archive = args.cycle_utc is not None
+    if archive != (args.start_utc is not None):
+        parser.error("Supply --cycle-utc and --start-utc together to replay an archived forecast.")
     try:
         for elevation in {area.elevation_path for area in STUDY_AREAS.values()}:
             if not elevation.is_file():
                 raise FileNotFoundError(f"Missing elevation tile {elevation}. See the README for downloads.")
-        now = datetime.now(UTC)
-        start = next_window(now)
-        cycle, downloads, forecasts = latest_forecast(now, start)
-        forecast_dir = save_forecasts(cycle, start, downloads, forecasts)
-        index = build_maps(Path("outputs", "nowcasts", run_name(cycle, start)), forecast_dir, cycle, start, forecasts)
+        output = Path("outputs", "nowcasts")
+        if archive:
+            cycle, start = args.cycle_utc, args.start_utc
+            downloads, forecasts = download_forecasts(cycle, start, archive=True)
+            output /= "archive"
+        else:
+            now = datetime.now(UTC)
+            start = next_window(now)
+            cycle, downloads, forecasts = latest_forecast(now, start)
+        forecast_dir = save_forecasts(cycle, start, downloads, forecasts, archive=archive)
+        index = build_maps(output / run_name(cycle, start), forecast_dir, cycle, start, forecasts, archive=archive)
     except subprocess.CalledProcessError as error:
         parser.error(f"{error.cmd[2]} could not build the map for {error.cmd[4]}.")
     except (OSError, RasterioError, TypeError, ValueError) as error:

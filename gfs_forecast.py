@@ -3,6 +3,7 @@
 from argparse import ArgumentParser, ArgumentTypeError
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from itertools import pairwise
 import json
 from math import isfinite
 from pathlib import Path
@@ -63,7 +64,10 @@ def read_accumulation(data: bytes, cycle: datetime, valid: datetime) -> dict[str
         return samples
 
 
-def pilot_forecast(area_id: str, samples: list[Sample], cycle: datetime, issued: datetime, start: datetime) -> dict:
+def pilot_forecast(
+    area_id: str, samples: list[Sample], cycle: datetime, issued: datetime, start: datetime,
+    *, archive: bool = False,
+) -> dict:
     if issued > start:
         raise ValueError("The requested GFS layers reached the archive after the forecast window started.")
     if len(samples) != HORIZON_HOURS + 1:
@@ -80,10 +84,11 @@ def pilot_forecast(area_id: str, samples: list[Sample], cycle: datetime, issued:
         for _ in range(2):
             begins = start + timedelta(minutes=STEP_MINUTES * len(intervals))
             intervals.append({"start_utc": begins.isoformat(), "rain_mm": hourly_mm / 2})
+    provider = "the NOAA public archive" if archive else "NOMADS"
     return {
         "area": area_id,
         "source": (
-            f"NOAA GFS 0.25° via NOMADS. Grid centre {latitude:.2f}° N, {longitude:.2f}° E. "
+            f"NOAA GFS 0.25° via {provider}. Grid centre {latitude:.2f}° N, {longitude:.2f}° E. "
             "Hourly totals split evenly. Issue time is NOAA's archive availability."
         ),
         "issued_at_utc": issued.isoformat(),
@@ -92,7 +97,7 @@ def pilot_forecast(area_id: str, samples: list[Sample], cycle: datetime, issued:
     }
 
 
-def _utc_hour(raw: str) -> datetime:
+def utc_hour(raw: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(raw)
     except ValueError as error:
@@ -115,8 +120,61 @@ def _open_layer(request: str | Request, timeout: int):
         raise
 
 
+def accumulation_ranges(inventory: str, cycle: datetime, lead: int) -> list[tuple[int, int]]:
+    """Read the precipitation message locations from NOAA's GRIB inventory."""
+    target = [f"d={cycle:%Y%m%d%H}", "APCP", "surface", f"0-{lead} hour acc fcst"]
+    ranges = []
+    records = (line.split(":") for line in inventory.splitlines() if line.strip())
+    for record, following in pairwise(records):
+        if record[2:6] == target:
+            first, after = int(record[1]), int(following[1])
+            if first < 0 or not 0 < after - first <= 4_000_000:
+                raise ValueError("NOAA archive index gave an invalid precipitation message range.")
+            ranges.append((first, after - 1))
+    if not ranges:
+        raise ValueError(f"No cycle-to-hour-{lead} surface precipitation in the NOAA archive index.")
+    return ranges
+
+
+def _archived_accumulation(url: str, cycle: datetime, lead: int) -> bytes:
+    with _open_layer(url + ".idx", timeout=25) as response:
+        inventory = response.read(250_001)
+    if len(inventory) > 250_000:
+        raise ValueError("The NOAA archive index exceeded the expected size.")
+
+    messages = []
+    for first, last in accumulation_ranges(inventory.decode("ascii"), cycle, lead):
+        request = Request(url, headers={"Range": f"bytes={first}-{last}"})
+        length = last - first + 1
+        with _open_layer(request, timeout=25) as response:
+            if response.status != 206 or not response.headers.get("Content-Range", "").startswith(
+                f"bytes {first}-{last}/"
+            ):
+                raise ValueError("The NOAA archive did not return the requested precipitation range.")
+            data = response.read(length + 1)
+        if len(data) != length:
+            raise ValueError("The NOAA archive returned an incomplete precipitation message.")
+        messages.append(data)
+    return b"".join(messages)
+
+
+def _nomads_accumulation(directory: str, filename: str) -> bytes:
+    longitudes, latitudes = zip(*(area.centre for area in STUDY_AREAS.values()))
+    query = urlencode({
+        "file": filename, "var_APCP": "on", "lev_surface": "on", "subregion": "",
+        "dir": "/" + directory,
+        "leftlon": min(longitudes) - 0.25, "rightlon": max(longitudes) + 0.25,
+        "bottomlat": min(latitudes) - 0.25, "toplat": max(latitudes) + 0.25,
+    })
+    with _open_layer(f"{NOMADS}?{query}", timeout=25) as response:
+        data = response.read(1_000_001)
+    if len(data) > 1_000_000:
+        raise ValueError("The NOAA response was larger than the requested regional subset.")
+    return data
+
+
 def download_forecasts(
-    cycle: datetime, start: datetime, *, available_by: datetime | None = None,
+    cycle: datetime, start: datetime, *, available_by: datetime | None = None, archive: bool = False,
 ) -> tuple[dict[str, bytes], dict[str, dict]]:
     first_lead, remainder = divmod(start - cycle, timedelta(hours=1))
     if cycle.hour % 6 or cycle.minute or cycle.second or cycle.microsecond or remainder or not (
@@ -138,28 +196,19 @@ def download_forecasts(
     if issued > (available_by if available_by is not None else start):
         raise ForecastUnavailable("The requested GFS layers reached the archive after the availability cutoff.")
 
-    longitudes, latitudes = zip(*(area.centre for area in STUDY_AREAS.values()))
-    bounds = {
-        "leftlon": min(longitudes) - 0.25, "rightlon": max(longitudes) + 0.25,
-        "bottomlat": min(latitudes) - 0.25, "toplat": max(latitudes) + 0.25,
-    }
     downloads = {}
     samples = {area_id: [] for area_id in STUDY_AREAS}
     for lead, filename in layers.items():
-        query = urlencode({
-            "file": filename, "var_APCP": "on", "lev_surface": "on", "subregion": "",
-            "dir": "/" + directory, **bounds,
-        })
-        with _open_layer(f"{NOMADS}?{query}", timeout=25) as response:
-            data = response.read(1_000_001)
-        if len(data) > 1_000_000:
-            raise ValueError("The NOAA response was larger than the requested regional subset.")
+        if archive:
+            data = _archived_accumulation(f"{ARCHIVE}/{directory}/{filename}", cycle, lead)
+        else:
+            data = _nomads_accumulation(directory, filename)
         valid = cycle + timedelta(hours=lead)
         for area_id, value in read_accumulation(data, cycle, valid).items():
             samples[area_id].append(value)
         downloads[filename + ".grib2"] = data
     forecasts = {
-        area_id: pilot_forecast(area_id, samples[area_id], cycle, issued, start)
+        area_id: pilot_forecast(area_id, samples[area_id], cycle, issued, start, archive=archive)
         for area_id in STUDY_AREAS
     }
     return downloads, forecasts
@@ -170,9 +219,12 @@ def run_name(cycle: datetime, start: datetime) -> str:
 
 
 def save_forecasts(
-    cycle: datetime, start: datetime, downloads: dict[str, bytes], forecasts: dict[str, dict],
+    cycle: datetime, start: datetime, downloads: dict[str, bytes], forecasts: dict[str, dict], *, archive: bool = False,
 ) -> Path:
-    output = Path("data", "gfs", run_name(cycle, start))
+    output = Path("data", "gfs")
+    if archive:
+        output /= "archive"
+    output /= run_name(cycle, start)
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as scratch:
         staging = Path(scratch)
@@ -188,8 +240,8 @@ def save_forecasts(
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--cycle-utc", required=True, type=_utc_hour, help="Available GFS cycle at 00, 06, 12 or 18 UTC")
-    parser.add_argument("--start-utc", required=True, type=_utc_hour, help="First hour of the three-hour window")
+    parser.add_argument("--cycle-utc", required=True, type=utc_hour, help="Available GFS cycle at 00, 06, 12 or 18 UTC")
+    parser.add_argument("--start-utc", required=True, type=utc_hour, help="First hour of the three-hour window")
     args = parser.parse_args()
     try:
         downloads, forecasts = download_forecasts(args.cycle_utc, args.start_utc)

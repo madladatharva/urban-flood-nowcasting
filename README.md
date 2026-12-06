@@ -200,6 +200,17 @@ To run one pilot manually, choose an available forecast cycle and a whole-hour s
 
 The adapter writes raw GRIB2 subsets and one JSON file per pilot. It samples the closest 0.25° cell, subtracts each pair of consecutive rain accumulations, and splits each hourly amount evenly between two half-hour steps. Pune and PCMC can share a GFS cell at this resolution. The forecast keeps the model's initialization separate from the time the last required layer reached NOAA's public archive. [NOAA GFS](https://www.ncei.noaa.gov/products/weather-climate-models/global-forecast) · [NOMADS subsetting](https://nomads.ncep.noaa.gov/info.php?page=opendap_grib_migration) · [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/)
 
+### Replay an archived weather-model forecast
+
+Supply both timestamps to `nowcast.py` to rebuild the three maps for a historical forecast window:
+
+```sh
+.venv/bin/python nowcast.py --cycle-utc 2024-07-24T18:00:00Z \
+  --start-utc 2024-07-24T22:00:00Z
+```
+
+This example covers 03:30–06:30 IST on 25 July 2024, the same window as the Pune and PCMC satellite replays. The command uses the NOAA file index to fetch only the required surface precipitation records and checks that all four layers reached the archive before or at the window start. Open the printed index under `outputs/nowcasts/archive/`. These maps use forecast rain and a dry initial grid. Comparing them with the historical rain replay can reveal differences in the rainfall input. Checking street flood depths requires separate flood observations. [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA partial downloads](https://nomads.ncep.noaa.gov/info.php?page=fastdownload)
+
 ## Use the local routing API
 
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.

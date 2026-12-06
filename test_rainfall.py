@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 import json
 
-from gfs_forecast import pilot_forecast
+from gfs_forecast import accumulation_ranges, pilot_forecast
 from rainfall import read_imerg_replay, read_rain_forecast
 
 START = datetime.fromisoformat("2024-07-07T20:30:00Z")
@@ -63,6 +63,28 @@ class RainForecastTests(unittest.TestCase):
 
 
 class GFSForecastTests(unittest.TestCase):
+    def test_archive_index_selects_only_surface_rain_accumulated_from_cycle_start(self):
+        cycle = datetime.fromisoformat("2024-07-24T18:00:00Z")
+        inventory = "\n".join((
+            "595:100:d=2024072418:PRATE:surface:7 hour fcst:",
+            "596:200:d=2024072418:APCP:surface:6-7 hour acc fcst:",
+            "597:350:d=2024072418:APCP:surface:0-7 hour acc fcst:",
+            "598:570:d=2024072418:ACPCP:surface:0-7 hour acc fcst:",
+        ))
+        self.assertEqual(accumulation_ranges(inventory, cycle, 7), [(350, 569)])
+        with self.assertRaisesRegex(ValueError, "No cycle-to-hour-6"):
+            accumulation_ranges(inventory, cycle, 6)
+
+    def test_archive_index_rejects_an_empty_or_oversized_byte_range(self):
+        cycle = datetime.fromisoformat("2024-07-24T18:00:00Z")
+        for next_offset in (350, 5_000_000):
+            inventory = (
+                f"597:350:d=2024072418:APCP:surface:0-7 hour acc fcst:\n"
+                f"598:{next_offset}:d=2024072418:ACPCP:surface:0-7 hour acc fcst:"
+            )
+            with self.subTest(next_offset=next_offset), self.assertRaisesRegex(ValueError, "invalid.*range"):
+                accumulation_ranges(inventory, cycle, 7)
+
     def test_differences_cycle_totals_and_preserves_hourly_rain(self):
         sample = [(73.75, 18.5, value) for value in (4, 14, 14, 17)]
         cycle = START - timedelta(hours=6)
