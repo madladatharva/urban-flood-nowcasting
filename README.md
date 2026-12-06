@@ -178,6 +178,20 @@ The example uses assumed rainfall and starts with a dry grid. It exercises the f
 
 To test route screening on the forecast, use `.venv/bin/python route_server.py --area pune --replay outputs/pune_forecast_depth.tif --viewer` after downloading the pilot's roads.
 
+### Try a numeric weather-model forecast
+
+The NOAA Global Forecast System (GFS) adapter provides a test input while Doppler-radar access is pending. Choose an available forecast cycle and a whole-hour start. The example uses the 06:00 UTC cycle and a 14:00–17:00 UTC window on 6 December 2026. Use a recent available cycle when NOMADS no longer serves that date.
+
+```sh
+.venv/bin/python gfs_forecast.py --cycle-utc 2026-12-06T06:00:00Z \
+  --start-utc 2026-12-06T14:00:00Z
+.venv/bin/python real_terrain.py --area pune \
+  --forecast data/gfs/20261206T06Z_20261206T14Z/pune_forecast.json \
+  --output outputs/pune_gfs_20261206T14Z_depth.tif
+```
+
+The adapter writes raw GRIB2 subsets and one JSON file per pilot. It samples the closest 0.25° cell, subtracts each pair of consecutive rain accumulations, and splits each hourly amount evenly between two half-hour steps. Pune and PCMC can share a GFS cell at this resolution. The forecast keeps the model's initialization separate from the time the last required layer reached NOAA's public archive. [NOAA GFS](https://www.ncei.noaa.gov/products/weather-climate-models/global-forecast) · [NOMADS subsetting](https://nomads.ncep.noaa.gov/info.php?page=opendap_grib_migration) · [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/)
+
 ## Use the local routing API
 
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.

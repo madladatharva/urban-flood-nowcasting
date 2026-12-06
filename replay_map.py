@@ -48,12 +48,18 @@ def read_replay(
         metadata = replay.tags()
         start = _timestamp(metadata, "replay_start_utc")
         forecast_issued_at = None
+        model_initialized_at = None
         rainfall_source = metadata.get("rainfall_source")
         if "forecast_issued_at_utc" in metadata:
             issued = _timestamp(metadata, "forecast_issued_at_utc")
             if issued > start or not rainfall_source or not rainfall_source.strip():
                 raise ValueError("A forecast needs a rainfall source and an issue time at or before its start.")
             forecast_issued_at = issued.isoformat()
+            if "model_initialized_at_utc" in metadata:
+                initialized = _timestamp(metadata, "model_initialized_at_utc")
+                if initialized > issued:
+                    raise ValueError("Forecast model initialization must be at or before the issue time.")
+                model_initialized_at = initialized.isoformat()
         inflow_source = metadata.get("upstream_inflow_source")
         outlet_source = metadata.get("downstream_outlet_source")
         inlets = json.loads(metadata.get("inlets", "[]"))
@@ -117,6 +123,7 @@ def read_replay(
         return {
             "start": start.isoformat(),
             "forecast_issued_at_utc": forecast_issued_at,
+            "model_initialized_at_utc": model_initialized_at,
             "rainfall_source": rainfall_source,
             "upstream_inflow_source": inflow_source,
             "upstream_inflow_entries": metadata.get("upstream_inflow_entries", "[]"),
@@ -140,6 +147,7 @@ def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
     if (
         comparison["forcing"] != baseline["forcing"]
         or comparison["forecast_issued_at_utc"] != baseline["forecast_issued_at_utc"]
+        or comparison["model_initialized_at_utc"] != baseline["model_initialized_at_utc"]
         or comparison["start"] != baseline["start"]
         or any(
             first["rain_mm"] != second["rain_mm"]
@@ -181,6 +189,7 @@ def map_data(
         "study_area": area.name,
         "start": baseline["start"],
         "forecast_issued_at_utc": baseline["forecast_issued_at_utc"],
+        "model_initialized_at_utc": baseline["model_initialized_at_utc"],
         "rainfall_source": baseline["rainfall_source"],
         "upstream_inflow_source": baseline["upstream_inflow_source"],
         "downstream_outlet_source": baseline["downstream_outlet_source"],

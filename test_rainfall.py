@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 import json
 
+from gfs_forecast import pilot_forecast
 from rainfall import read_imerg_replay, read_rain_forecast
 
 START = datetime.fromisoformat("2024-07-07T20:30:00Z")
@@ -59,6 +60,25 @@ class RainForecastTests(unittest.TestCase):
             with self.subTest(rain_mm=invalid), self.assertRaisesRegex(ValueError, "nonnegative"):
                 self.forecast["intervals"][0]["rain_mm"] = invalid
                 self.read()
+
+
+class GFSForecastTests(unittest.TestCase):
+    def test_differences_cycle_totals_and_preserves_hourly_rain(self):
+        sample = [(73.75, 18.5, value) for value in (4, 14, 14, 17)]
+        cycle = START - timedelta(hours=6)
+        issued = START - timedelta(hours=2)
+        forecast = pilot_forecast("pune", sample, cycle, issued, START)
+        result = read_rain_forecast(StringIO(json.dumps(forecast)), "pune")
+        self.assertEqual(result.depths_mm, (5, 5, 0, 0, 1.5, 1.5))
+        self.assertEqual(result.issued_at_utc, issued)
+        self.assertEqual(result.model_initialized_at_utc, cycle)
+
+    def test_rejects_decreasing_accumulations_and_late_publication(self):
+        sample = [(73.75, 18.5, value) for value in (4, 14, 13, 15)]
+        with self.assertRaisesRegex(ValueError, "accumulation decreased"):
+            pilot_forecast("pune", sample, START, START, START)
+        with self.assertRaisesRegex(ValueError, "after the forecast window started"):
+            pilot_forecast("pune", sample, START, START + timedelta(minutes=1), START)
 
 
 class RainfallReplayTests(unittest.TestCase):

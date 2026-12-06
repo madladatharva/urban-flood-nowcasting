@@ -255,6 +255,8 @@ def main() -> None:
                 rainfall_source=forecast.source,
                 forecast_issued_at_utc=forecast.issued_at_utc.isoformat(),
             )
+            if forecast.model_initialized_at_utc:
+                output.update_tags(model_initialized_at_utc=forecast.model_initialized_at_utc.isoformat())
         elif replay:
             output.update_tags(
                 rainfall_source="NASA GPM IMERG Final V07 via NOAA ERDDAP",

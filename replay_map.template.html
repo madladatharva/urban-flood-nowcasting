@@ -285,8 +285,11 @@
     }
     if (data.forecast_issued_at_utc) {
       const issued = data.forecast_issued_at_utc;
+      const cycle = data.model_initialized_at_utc;
+      const sourceTime = cycle ? "Rainfall available " : "Rainfall issued ";
+      const cycleLabel = cycle ? " · Model initialized " + calendar.format(new Date(cycle)) + " at " + time(cycle) + " IST" : "";
       id("forecast-source").textContent =
-        "Rainfall issued " + calendar.format(new Date(issued)) + " at " + time(issued) + " IST · " + data.rainfall_source;
+        sourceTime + calendar.format(new Date(issued)) + " at " + time(issued) + " IST" + cycleLabel + " · " + data.rainfall_source;
       id("forecast-source").hidden = false;
       id("timeline-title").textContent = "Forecast time";
       id("rain-label").textContent = "Forecast rainfall";

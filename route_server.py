@@ -61,6 +61,7 @@ class RouteReplay:
     downstream_outlet_source: str | None = None
     forecast_issued_at_utc: str | None = None
     rainfall_source: str | None = None
+    model_initialized_at_utc: str | None = None
 
     @property
     def notice(self) -> str:
@@ -82,6 +83,8 @@ class RouteReplay:
         if self.forecast_issued_at_utc:
             metadata["forecast_issued_at_utc"] = self.forecast_issued_at_utc
             metadata["rainfall_source"] = self.rainfall_source
+        if self.model_initialized_at_utc:
+            metadata["model_initialized_at_utc"] = self.model_initialized_at_utc
         return metadata
 
     def nodes(self) -> dict:
@@ -184,6 +187,7 @@ def load_route_replay(
         downstream_outlet_source=initial["downstream_outlet_source"],
         forecast_issued_at_utc=initial["forecast_issued_at_utc"],
         rainfall_source=initial["rainfall_source"],
+        model_initialized_at_utc=initial["model_initialized_at_utc"],
         graph=graph,
         coordinates={
             node: (round(lon, 6), round(lat, 6))

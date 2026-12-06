@@ -25,6 +25,7 @@ class RainForecast:
     issued_at_utc: datetime
     start_utc: datetime
     depths_mm: tuple[float, ...]
+    model_initialized_at_utc: datetime | None = None
 
 
 def _forecast_time(value, field: str) -> datetime:
@@ -48,6 +49,11 @@ def read_rain_forecast(source: TextIO, area_id: str) -> RainForecast:
     if not isinstance(label, str) or not label.strip():
         raise ValueError("The rainfall forecast needs a source or an illustrative label.")
     issued = _forecast_time(forecast.get("issued_at_utc"), "issued_at_utc")
+    initialized = None
+    if "model_initialized_at_utc" in forecast:
+        initialized = _forecast_time(forecast["model_initialized_at_utc"], "model_initialized_at_utc")
+        if initialized > issued:
+            raise ValueError("Forecast model initialization must be at or before the issue time.")
     intervals = forecast.get("intervals")
     if not isinstance(intervals, list) or len(intervals) != REPLAY_STEPS:
         raise ValueError(f"Expected {REPLAY_STEPS} half-hour rainfall forecast intervals.")
@@ -70,7 +76,7 @@ def read_rain_forecast(source: TextIO, area_id: str) -> RainForecast:
     if any(current - previous != timedelta(minutes=STEP_MINUTES)
            for previous, current in zip(times, times[1:])):
         raise ValueError("Forecast intervals must be in order with a 30-minute step and no gaps.")
-    return RainForecast(label.strip(), issued, times[0], tuple(amounts))
+    return RainForecast(label.strip(), issued, times[0], tuple(amounts), initialized)
 
 
 def read_imerg_replay(source: TextIO, start: datetime) -> RainReplay:

@@ -1,0 +1,165 @@
+"""Download NOAA GFS surface precipitation and prepare three-hour pilot forecasts."""
+
+from argparse import ArgumentParser, ArgumentTypeError
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+import json
+from math import isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from rasterio.errors import RasterioError
+from rasterio.io import MemoryFile
+from rasterio.windows import Window
+
+from rainfall import REPLAY_STEPS, STEP_MINUTES
+from real_terrain import STUDY_AREAS
+
+NOMADS = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl"
+ARCHIVE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
+HORIZON_HOURS = REPLAY_STEPS * STEP_MINUTES // 60
+Sample = tuple[float, float, float]  # Longitude, latitude and accumulated rain in mm.
+
+
+def read_accumulation(data: bytes, cycle: datetime, valid: datetime) -> dict[str, Sample]:
+    """Sample the accumulation from this cycle's start at each pilot centre."""
+    with MemoryFile(data) as memory, memory.open() as grid:
+        if grid.driver != "GRIB" or grid.crs is None or not grid.crs.is_geographic or grid.res != (0.25, 0.25):
+            raise ValueError("Expected the regular NOAA GFS 0.25° geographic grid.")
+        bands = []
+        for band in grid.indexes:
+            tags = grid.tags(band)
+            if (
+                tags.get("GRIB_ELEMENT", "").startswith("APCP")
+                and tags.get("GRIB_SHORT_NAME") == "0-SFC"
+                and tags.get("GRIB_UNIT") == "[kg/(m^2)]"
+                and tags.get("GRIB_FORECAST_SECONDS") == "0"
+                and tags.get("GRIB_REF_TIME") == str(int(cycle.timestamp()))
+                and tags.get("GRIB_VALID_TIME") == str(int(valid.timestamp()))
+            ):
+                bands.append(band)
+        if not bands:
+            raise ValueError(f"No surface precipitation accumulated from the requested GFS cycle to {valid.isoformat()}.")
+
+        samples = {}
+        for area_id, area in STUDY_AREAS.items():
+            row, column = grid.index(*area.centre)
+            if not (0 <= row < grid.height and 0 <= column < grid.width):
+                raise ValueError(f"The GFS subset does not cover {area.name}.")
+            values = grid.read(bands, window=Window(column, row, 1, 1), masked=True).ravel()
+            if values.count() != len(bands) or any(not isfinite(value) or value < 0 for value in values):
+                raise ValueError(f"GFS precipitation is missing or invalid at {area.name}.")
+            if any(value != values[0] for value in values):
+                raise ValueError(f"Duplicate GFS accumulations disagree at {area.name}.")
+            longitude, latitude = grid.xy(row, column)
+            samples[area_id] = (longitude, latitude, float(values[0]))
+        return samples
+
+
+def pilot_forecast(area_id: str, samples: list[Sample], cycle: datetime, issued: datetime, start: datetime) -> dict:
+    if issued > start:
+        raise ValueError("The requested GFS layers reached the archive after the forecast window started.")
+    if len(samples) != HORIZON_HOURS + 1:
+        raise ValueError("The forecast needs an accumulation at the start and at the end of each hour.")
+    longitude, latitude, _ = samples[0]
+    if any(sample[:2] != (longitude, latitude) for sample in samples):
+        raise ValueError(f"The GFS grid cell changed during the forecast for {area_id}.")
+
+    intervals = []
+    for before, after in zip(samples, samples[1:]):
+        hourly_mm = after[2] - before[2]  # 1 kg/m² of liquid water is 1 mm of depth.
+        if hourly_mm < 0:
+            raise ValueError(f"The GFS precipitation accumulation decreased for {area_id}.")
+        for _ in range(2):
+            begins = start + timedelta(minutes=STEP_MINUTES * len(intervals))
+            intervals.append({"start_utc": begins.isoformat(), "rain_mm": hourly_mm / 2})
+    return {
+        "area": area_id,
+        "source": (
+            f"NOAA GFS 0.25° via NOMADS. Grid centre {latitude:.2f}° N, {longitude:.2f}° E. "
+            "Hourly totals split evenly. Issue time is NOAA's archive availability."
+        ),
+        "issued_at_utc": issued.isoformat(),
+        "model_initialized_at_utc": cycle.isoformat(),
+        "intervals": intervals,
+    }
+
+
+def _utc_hour(raw: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as error:
+        raise ArgumentTypeError("Supply an ISO timestamp with a UTC offset.") from error
+    if parsed.utcoffset() is None:
+        raise ArgumentTypeError("Supply a timestamp with a UTC offset.")
+    utc = parsed.astimezone(UTC)
+    if utc.minute or utc.second or utc.microsecond:
+        raise ArgumentTypeError("Select a whole UTC hour.")
+    return utc
+
+
+def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--cycle-utc", required=True, type=_utc_hour, help="Available GFS cycle at 00, 06, 12 or 18 UTC")
+    parser.add_argument("--start-utc", required=True, type=_utc_hour, help="First hour of the three-hour window")
+    args = parser.parse_args()
+    cycle, start = args.cycle_utc, args.start_utc
+    first_lead = int((start - cycle).total_seconds() / 3600)
+    if cycle.hour % 6 or first_lead < 1 or first_lead + HORIZON_HOURS > 120:
+        parser.error("Choose a GFS cycle at 00, 06, 12 or 18 UTC and a window within its first 120 hours.")
+
+    directory = f"gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos"
+    longitudes, latitudes = zip(*(area.centre for area in STUDY_AREAS.values()))
+    bounds = {
+        "leftlon": min(longitudes) - 0.25, "rightlon": max(longitudes) + 0.25,
+        "bottomlat": min(latitudes) - 0.25, "toplat": max(latitudes) + 0.25,
+    }
+    downloads = {}
+    publications = []
+    samples = {area_id: [] for area_id in STUDY_AREAS}
+    try:
+        for lead in range(first_lead, first_lead + HORIZON_HOURS + 1):
+            filename = f"gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03}"
+            request = Request(f"{ARCHIVE}/{directory}/{filename}", method="HEAD")
+            with urlopen(request, timeout=20) as response:
+                publications.append(parsedate_to_datetime(response.headers["Last-Modified"]).astimezone(UTC))
+            query = urlencode({
+                "file": filename, "var_APCP": "on", "lev_surface": "on", "subregion": "",
+                "dir": "/" + directory, **bounds,
+            })
+            with urlopen(f"{NOMADS}?{query}", timeout=25) as response:
+                data = response.read(1_000_001)
+            if len(data) > 1_000_000:
+                raise ValueError("The NOAA response was larger than the requested regional subset.")
+            valid = cycle + timedelta(hours=lead)
+            for area_id, value in read_accumulation(data, cycle, valid).items():
+                samples[area_id].append(value)
+            downloads[filename + ".grib2"] = data
+        issued = max(publications)
+        forecasts = {
+            area_id: pilot_forecast(area_id, samples[area_id], cycle, issued, start)
+            for area_id in STUDY_AREAS
+        }
+    except (OSError, RasterioError, TypeError, ValueError) as error:
+        parser.error(str(error))
+
+    output = Path("data", "gfs", f"{cycle:%Y%m%dT%HZ}_{start:%Y%m%dT%HZ}")
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output) as scratch:
+        staging = Path(scratch)
+        for filename, data in downloads.items():
+            (staging / filename).write_bytes(data)
+        for area_id, forecast in forecasts.items():
+            filename = f"{area_id}_forecast.json"
+            (staging / filename).write_text(json.dumps(forecast, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for path in sorted(staging.iterdir()):
+            path.replace(output / path.name)
+    for area_id, forecast in forecasts.items():
+        total = sum(slot["rain_mm"] for slot in forecast["intervals"])
+        print(f"{area_id}: {total:g} mm in three hours. {output / f'{area_id}_forecast.json'}")
+
+
+if __name__ == "__main__":
+    main()
