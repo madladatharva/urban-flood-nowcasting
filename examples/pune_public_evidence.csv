@@ -1,0 +1,4 @@
+id,latitude,longitude,observed_at,kind,depth_cm,source,note
+ekta_nagari_parking_water,,,,wet,,https://www.hindustantimes.com/cities/pune-news/record-rainfall-causes-mutha-river-to-flood-singhad-road-houses-evacuated-101721886685499.html,PMC fire officials reported floodwater in multiple society parking areas on 25 July. The exact flooded surface point and time are unspecified.
+sarita_nagar_response_calls,,,,context,,https://indianexpress.com/article/cities/pune/pune-rains-live-updates-waterlogging-9474237/,Fire service calls included Sarita Nagar and Ekta Nagar. The dispatch summary gives no exact flooded point and time.
+mutha_inundation_bulletin,,,,context,,https://www.imdpune.gov.in/Reports/Monsoon_Report/monsoon_report_2024.pdf#page=120,The monsoon report documents regional inundation and dam releases. The bulletin time is a reporting time.

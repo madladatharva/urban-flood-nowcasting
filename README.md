@@ -293,12 +293,28 @@ The report pairs the forecast and satellite rain by interval start. It multiplie
 
 ## Check a replay against flood observations
 
+Run the public evidence examples against the three historical baselines after generating the replays:
+
+```sh
+.venv/bin/python validate_replay.py --all-pilots > outputs/public_evidence_validation.json
+```
+
+The report gives the checked window, matched count, and exclusion reasons for each pilot. The public examples document local flooding and related events. They currently have zero point matches because the reports lack a confirmed outdoor point and measurement time within the pilot. The reports leave wet/dry scores and depth error empty when the necessary evidence is missing.
+
+Supply an evidence CSV and a replay to check one scenario:
+
 ```sh
 .venv/bin/python validate_replay.py examples/kurla_public_evidence.csv \
   --replay outputs/kurla_replay_network_depth.tif
 ```
 
-This public evidence sample produces zero matched observations. The reports describe waterlogging, but lack a confirmed street point and time inside the pilot. The gauge entry measures rain and is context only. The command reports why each row was excluded and leaves validation scores empty.
+Pass `--observations` to the map exporter to display how many records matched the selected scenario:
+
+```sh
+.venv/bin/python replay_map.py --area pune \
+  --observations examples/pune_public_evidence.csv \
+  --output outputs/pune_replay_evidence.html
+```
 
 For a usable record, supply a surface observation's latitude, longitude, timestamp with UTC offset, and source. Use `wet` or `dry` for an observed condition, `depth` with a measured depth in centimetres, or `context` for supporting reports. The checker samples the containing cell in the nearest replay frame within 15 minutes and skips exact time ties. A 0.1 cm model threshold is used for wet/dry checks and can be changed with `--wet-threshold-cm`. The counts describe the supplied points, and depth error is reported only for measured depths.
 

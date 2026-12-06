@@ -48,6 +48,8 @@ class ReplayValidationTests(unittest.TestCase):
             self.observation("gauge", "context", None),
         ])
         self.assertEqual(result["status"], "no_matched_observations")
+        self.assertEqual(result["window_start_utc"], "2024-07-07T20:30:00+00:00")
+        self.assertEqual(result["window_end_utc"], "2024-07-07T21:30:00+00:00")
         self.assertIsNone(result["wet_dry_counts"])
         self.assertIsNone(result["mean_absolute_depth_error_cm"])
         self.assertEqual(
@@ -55,6 +57,13 @@ class ReplayValidationTests(unittest.TestCase):
             ["missing_observation_time", "outside_study_grid", "outside_replay_window",
              "between_two_equally_close_frames", "context_only"],
         )
+        self.assertEqual(result["excluded_by_reason"], {
+            "missing_observation_time": 1,
+            "outside_study_grid": 1,
+            "outside_replay_window": 1,
+            "between_two_equally_close_frames": 1,
+            "context_only": 1,
+        })
 
     def test_csv_requires_measured_depth_and_timezone(self):
         header = ",".join(FIELDS) + "\n"

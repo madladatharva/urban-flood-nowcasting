@@ -1,6 +1,7 @@
 """Compare replay depths with time-stamped surface flood observations."""
 
 from argparse import ArgumentParser
+from collections import Counter
 import csv
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,8 @@ from rasterio.errors import RasterioError, TransformError
 from rasterio.transform import rowcol
 from rasterio.warp import transform
 from rasterio.windows import Window
+
+from real_terrain import CELLS_PER_SIDE, STUDY_AREAS, STUDY_CRS, StudyArea, study_grid_transform
 
 FIELDS = ("id", "latitude", "longitude", "observed_at", "kind", "depth_cm", "source", "note")
 
@@ -158,8 +161,11 @@ def evaluate_replay(replay, observations: list[Observation], *, max_gap_minutes=
     matched = sum(counts.values()) + len(depth_errors)
     return {
         "status": "point_comparison" if matched else "no_matched_observations",
+        "window_start_utc": start.isoformat(),
+        "window_end_utc": frames[-1].isoformat(),
         "observations_checked": len(observations),
         "observations_matched": matched,
+        "excluded_by_reason": dict(Counter(result["reason"] for result in results if result["status"] == "excluded")),
         "wet_threshold_cm": wet_threshold_cm,
         "max_time_gap_minutes": max_gap_minutes,
         "wet_dry_counts": counts if any(counts.values()) else None,
@@ -168,21 +174,51 @@ def evaluate_replay(replay, observations: list[Observation], *, max_gap_minutes=
     }
 
 
+def evaluate_files(
+    replay_path: Path, observations_path: Path, *, area: StudyArea | None = None,
+    max_gap_minutes: float = 15, wet_threshold_cm: float = 0.1,
+) -> dict:
+    with observations_path.open(newline="", encoding="utf-8") as source:
+        observations = read_observations(source)
+    with rasterio.open(replay_path) as replay:
+        if area and (
+            replay.crs != STUDY_CRS
+            or replay.shape != (CELLS_PER_SIDE, CELLS_PER_SIDE)
+            or not replay.transform.almost_equals(study_grid_transform(area))
+        ):
+            raise ValueError(f"{replay_path} does not match the {area.name} pilot grid.")
+        return evaluate_replay(
+            replay, observations, max_gap_minutes=max_gap_minutes, wet_threshold_cm=wet_threshold_cm,
+        )
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("observations", type=Path)
-    parser.add_argument("--replay", type=Path, default=Path("outputs/kurla_replay_depth.tif"))
+    parser.add_argument("observations", type=Path, nargs="?", help="CSV for one replay")
+    parser.add_argument("--replay", type=Path, help="Replay GeoTIFF (default: Kurla baseline)")
+    parser.add_argument("--all-pilots", action="store_true",
+                        help="Check the three historical baselines against the public evidence examples")
     parser.add_argument("--max-gap-minutes", type=float, default=15)
     parser.add_argument("--wet-threshold-cm", type=float, default=0.1)
     args = parser.parse_args()
+    if args.all_pilots and (args.observations or args.replay):
+        parser.error("--all-pilots uses the public evidence examples and historical baseline for every pilot.")
+    if not args.all_pilots and args.observations is None:
+        parser.error("Supply an observations CSV or use --all-pilots.")
+    settings = {"max_gap_minutes": args.max_gap_minutes, "wet_threshold_cm": args.wet_threshold_cm}
     try:
-        with args.observations.open(newline="", encoding="utf-8") as source:
-            observations = read_observations(source)
-        with rasterio.open(args.replay) as replay:
-            report = evaluate_replay(
-                replay, observations, max_gap_minutes=args.max_gap_minutes,
-                wet_threshold_cm=args.wet_threshold_cm,
-            )
+        if args.all_pilots:
+            pilots = {}
+            for area_id, area in STUDY_AREAS.items():
+                result = evaluate_files(
+                    Path("outputs", f"{area_id}_replay_depth.tif"),
+                    Path("examples", f"{area_id}_public_evidence.csv"), area=area, **settings,
+                )
+                pilots[area_id] = {"study_area": area.name, **result}
+            report = {"pilots": pilots}
+        else:
+            replay = args.replay or Path("outputs", "kurla_replay_depth.tif")
+            report = evaluate_files(replay, args.observations, **settings)
     except (OSError, RasterioError, ValueError, OverflowError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2, allow_nan=False))

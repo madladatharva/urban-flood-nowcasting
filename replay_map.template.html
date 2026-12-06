@@ -97,6 +97,7 @@
       <p id="event-date"></p>
       <p class="note" id="forecast-source" hidden></p>
       <p class="note" id="scenario-note">Simulated depths from satellite rainfall and elevation. Depths need local validation.</p>
+      <p class="note" id="validation-note" hidden></p>
       <p class="note" id="upstream-source" hidden></p>
       <p class="note" id="downstream-source" hidden></p>
     </header>
@@ -485,6 +486,16 @@
       const comparing = scenarioName !== "baseline";
       const scenario = scenarios[scenarioName];
       const network = scenario.drainage_kind === "network";
+      const validation = data.validation?.[scenarioName];
+      if (validation) {
+        const note = id("validation-note");
+        const count = validation.observations_checked;
+        const matched = validation.observations_matched;
+        note.textContent = matched
+          ? "Matched " + matched + " of " + count + " submitted street evidence records."
+          : "No street observations matched this scenario (" + count + " evidence records checked).";
+        note.hidden = false;
+      }
       const frame = scenario.frames[frameIndex];
       const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
       frame.depth_cm.forEach((depth, index) => {

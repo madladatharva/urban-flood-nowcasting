@@ -19,6 +19,7 @@ from real_terrain import (
 )
 from roads import read_osm, road_layer
 from routing import build_road_graph, route_comparison
+from validate_replay import evaluate_replay, read_observations
 
 TEMPLATE = Path(__file__).with_name("replay_map.template.html")
 ROUTE_PICKER = Path(__file__).with_name("replay_route_picker.js")
@@ -209,6 +210,7 @@ def map_data(
     *,
     area: StudyArea = DEFAULT_STUDY_AREA,
     blocked_path: Path | None = None,
+    observations_path: Path | None = None,
 ) -> dict:
     elevations, study_transform = load_study_elevations(elevation_path, area)
     baseline = read_replay(replay_path, elevations.shape, study_transform, area=area)
@@ -240,6 +242,18 @@ def map_data(
         data["comparison" if scenario == "network" else "blocked_comparison"] = {
             key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
         }
+    if observations_path:
+        with observations_path.open(newline="", encoding="utf-8") as source:
+            observations = read_observations(source)
+        validation = {}
+        for scenario, path in (("baseline", replay_path), ("network", comparison_path), ("blocked", blocked_path)):
+            if path is not None:
+                with rasterio.open(path) as replay:
+                    report = evaluate_replay(replay, observations)
+                validation[scenario] = {
+                    key: report[key] for key in ("status", "observations_checked", "observations_matched")
+                }
+        data["validation"] = validation
     if roads_path:
         with roads_path.open(encoding="utf-8") as source:
             data["roads"] = road_layer(
@@ -286,6 +300,7 @@ def main() -> None:
     parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with drainage enabled")
     parser.add_argument("--blocked-replay", type=Path, help="Same network replay with its outfalls closed")
     parser.add_argument("--roads", type=Path, help="OpenStreetMap map extract in JSON format")
+    parser.add_argument("--observations", type=Path, help="Show the count of matched local observations from a CSV")
     parser.add_argument("--route", type=int, nargs=2, metavar=("START_NODE", "END_NODE"),
                         help="Compare routes between two OpenStreetMap road node IDs")
     parser.add_argument("--output", type=Path, help="Path for the resulting offline map")
@@ -301,12 +316,14 @@ def main() -> None:
     elif args.compare_replay:
         output_kind = "drainage_comparison"
     output_path = args.output or Path(f"outputs/{args.area}_{output_kind}.html")
-    protected = (elevation_path, replay_path, args.compare_replay, args.blocked_replay, args.roads, TEMPLATE, ROUTE_PICKER)
+    protected = (elevation_path, replay_path, args.compare_replay, args.blocked_replay, args.roads,
+                 args.observations, TEMPLATE, ROUTE_PICKER)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
         data = map_data(elevation_path, replay_path, args.compare_replay, args.roads,
-                        tuple(args.route) if args.route else None, area=area, blocked_path=args.blocked_replay)
+                        tuple(args.route) if args.route else None, area=area, blocked_path=args.blocked_replay,
+                        observations_path=args.observations)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(render_map_html(data), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:
