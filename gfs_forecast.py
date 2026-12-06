@@ -7,6 +7,7 @@ import json
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -21,6 +22,10 @@ NOMADS = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl"
 ARCHIVE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 HORIZON_HOURS = REPLAY_STEPS * STEP_MINUTES // 60
 Sample = tuple[float, float, float]  # Longitude, latitude and accumulated rain in mm.
+
+
+class ForecastUnavailable(ValueError):
+    """NOAA has not made all the requested layers available."""
 
 
 def read_accumulation(data: bytes, cycle: datetime, valid: datetime) -> dict[str, Sample]:
@@ -100,52 +105,74 @@ def _utc_hour(raw: str) -> datetime:
     return utc
 
 
-def main() -> None:
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--cycle-utc", required=True, type=_utc_hour, help="Available GFS cycle at 00, 06, 12 or 18 UTC")
-    parser.add_argument("--start-utc", required=True, type=_utc_hour, help="First hour of the three-hour window")
-    args = parser.parse_args()
-    cycle, start = args.cycle_utc, args.start_utc
-    first_lead = int((start - cycle).total_seconds() / 3600)
-    if cycle.hour % 6 or first_lead < 1 or first_lead + HORIZON_HOURS > 120:
-        parser.error("Choose a GFS cycle at 00, 06, 12 or 18 UTC and a window within its first 120 hours.")
+def _open_layer(request: str | Request, timeout: int):
+    try:
+        return urlopen(request, timeout=timeout)
+    except HTTPError as error:
+        if error.code in (403, 404):
+            error.close()
+            raise ForecastUnavailable(f"NOAA layer unavailable (HTTP {error.code}): {error.url}") from error
+        raise
 
+
+def download_forecasts(
+    cycle: datetime, start: datetime, *, available_by: datetime | None = None,
+) -> tuple[dict[str, bytes], dict[str, dict]]:
+    first_lead, remainder = divmod(start - cycle, timedelta(hours=1))
+    if cycle.hour % 6 or cycle.minute or cycle.second or cycle.microsecond or remainder or not (
+        1 <= first_lead <= 120 - HORIZON_HOURS
+    ):
+        raise ValueError("Choose a GFS cycle at 00, 06, 12 or 18 UTC and a window within its first 120 hours.")
     directory = f"gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos"
+    layers = {
+        lead: f"gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03}"
+        for lead in range(first_lead, first_lead + HORIZON_HOURS + 1)
+    }
+    publications = []
+    # Check the final lead first, since it is usually the last layer NOAA publishes.
+    for filename in reversed(layers.values()):
+        request = Request(f"{ARCHIVE}/{directory}/{filename}", method="HEAD")
+        with _open_layer(request, timeout=20) as response:
+            publications.append(parsedate_to_datetime(response.headers["Last-Modified"]).astimezone(UTC))
+    issued = max(publications)
+    if issued > (available_by if available_by is not None else start):
+        raise ForecastUnavailable("The requested GFS layers reached the archive after the availability cutoff.")
+
     longitudes, latitudes = zip(*(area.centre for area in STUDY_AREAS.values()))
     bounds = {
         "leftlon": min(longitudes) - 0.25, "rightlon": max(longitudes) + 0.25,
         "bottomlat": min(latitudes) - 0.25, "toplat": max(latitudes) + 0.25,
     }
     downloads = {}
-    publications = []
     samples = {area_id: [] for area_id in STUDY_AREAS}
-    try:
-        for lead in range(first_lead, first_lead + HORIZON_HOURS + 1):
-            filename = f"gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03}"
-            request = Request(f"{ARCHIVE}/{directory}/{filename}", method="HEAD")
-            with urlopen(request, timeout=20) as response:
-                publications.append(parsedate_to_datetime(response.headers["Last-Modified"]).astimezone(UTC))
-            query = urlencode({
-                "file": filename, "var_APCP": "on", "lev_surface": "on", "subregion": "",
-                "dir": "/" + directory, **bounds,
-            })
-            with urlopen(f"{NOMADS}?{query}", timeout=25) as response:
-                data = response.read(1_000_001)
-            if len(data) > 1_000_000:
-                raise ValueError("The NOAA response was larger than the requested regional subset.")
-            valid = cycle + timedelta(hours=lead)
-            for area_id, value in read_accumulation(data, cycle, valid).items():
-                samples[area_id].append(value)
-            downloads[filename + ".grib2"] = data
-        issued = max(publications)
-        forecasts = {
-            area_id: pilot_forecast(area_id, samples[area_id], cycle, issued, start)
-            for area_id in STUDY_AREAS
-        }
-    except (OSError, RasterioError, TypeError, ValueError) as error:
-        parser.error(str(error))
+    for lead, filename in layers.items():
+        query = urlencode({
+            "file": filename, "var_APCP": "on", "lev_surface": "on", "subregion": "",
+            "dir": "/" + directory, **bounds,
+        })
+        with _open_layer(f"{NOMADS}?{query}", timeout=25) as response:
+            data = response.read(1_000_001)
+        if len(data) > 1_000_000:
+            raise ValueError("The NOAA response was larger than the requested regional subset.")
+        valid = cycle + timedelta(hours=lead)
+        for area_id, value in read_accumulation(data, cycle, valid).items():
+            samples[area_id].append(value)
+        downloads[filename + ".grib2"] = data
+    forecasts = {
+        area_id: pilot_forecast(area_id, samples[area_id], cycle, issued, start)
+        for area_id in STUDY_AREAS
+    }
+    return downloads, forecasts
 
-    output = Path("data", "gfs", f"{cycle:%Y%m%dT%HZ}_{start:%Y%m%dT%HZ}")
+
+def run_name(cycle: datetime, start: datetime) -> str:
+    return f"{cycle:%Y%m%dT%HZ}_{start:%Y%m%dT%HZ}"
+
+
+def save_forecasts(
+    cycle: datetime, start: datetime, downloads: dict[str, bytes], forecasts: dict[str, dict],
+) -> Path:
+    output = Path("data", "gfs", run_name(cycle, start))
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as scratch:
         staging = Path(scratch)
@@ -156,6 +183,19 @@ def main() -> None:
             (staging / filename).write_text(json.dumps(forecast, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for path in sorted(staging.iterdir()):
             path.replace(output / path.name)
+    return output
+
+
+def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--cycle-utc", required=True, type=_utc_hour, help="Available GFS cycle at 00, 06, 12 or 18 UTC")
+    parser.add_argument("--start-utc", required=True, type=_utc_hour, help="First hour of the three-hour window")
+    args = parser.parse_args()
+    try:
+        downloads, forecasts = download_forecasts(args.cycle_utc, args.start_utc)
+        output = save_forecasts(args.cycle_utc, args.start_utc, downloads, forecasts)
+    except (OSError, RasterioError, TypeError, ValueError) as error:
+        parser.error(str(error))
     for area_id, forecast in forecasts.items():
         total = sum(slot["rain_mm"] for slot in forecast["intervals"])
         print(f"{area_id}: {total:g} mm in three hours. {output / f'{area_id}_forecast.json'}")

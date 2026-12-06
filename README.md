@@ -180,7 +180,15 @@ To test route screening on the forecast, use `.venv/bin/python route_server.py -
 
 ### Try a numeric weather-model forecast
 
-The NOAA Global Forecast System (GFS) adapter provides a test input while Doppler-radar access is pending. Choose an available forecast cycle and a whole-hour start. The example uses the 06:00 UTC cycle and a 14:00–17:00 UTC window on 6 December 2026. Use a recent available cycle when NOMADS no longer serves that date.
+The NOAA Global Forecast System (GFS) adapter provides a test input while Doppler-radar access is pending. After downloading the elevation tiles above, run this from the repository root:
+
+```sh
+.venv/bin/python nowcast.py
+```
+
+The command starts the three-hour window at the next whole hour. It tries the four most recent NOAA model cycles, newest first, until it finds all four hourly rain layers. Open the printed `outputs/nowcasts/<cycle>_<start>/index.html` for the maps and forecast rainfall totals for Kurla, Sinhagad Road and Old Sangvi. Each map uses the local OpenStreetMap extract when present. The folder appears after all three maps and depth rasters are ready.
+
+To run one pilot manually, choose an available forecast cycle and a whole-hour start. The example uses the 06:00 UTC cycle and a 14:00–17:00 UTC window on 6 December 2026. Use a recent available cycle when NOMADS no longer serves that date.
 
 ```sh
 .venv/bin/python gfs_forecast.py --cycle-utc 2026-12-06T06:00:00Z \

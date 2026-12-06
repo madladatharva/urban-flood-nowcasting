@@ -1,0 +1,131 @@
+"""Build the next three-hour NOAA GFS forecast maps for all three pilots."""
+
+from argparse import ArgumentParser
+from datetime import UTC, datetime, timedelta
+from errno import EEXIST, ENOTEMPTY
+from html import escape
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
+
+from rasterio.errors import RasterioError
+
+from gfs_forecast import HORIZON_HOURS, ForecastUnavailable, download_forecasts, run_name, save_forecasts
+from real_terrain import STUDY_AREAS
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def next_window(now: datetime) -> datetime:
+    return now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+
+
+def latest_forecast(now: datetime, start: datetime) -> tuple[datetime, dict[str, bytes], dict[str, dict]]:
+    cycle = now.replace(hour=now.hour // 6 * 6, minute=0, second=0, microsecond=0)
+    for _ in range(4):
+        try:
+            downloads, forecasts = download_forecasts(cycle, start, available_by=now)
+        except ForecastUnavailable:
+            cycle -= timedelta(hours=6)
+        else:
+            return cycle, downloads, forecasts
+    raise ForecastUnavailable("None of the four latest NOAA GFS cycles serves the full forecast window yet.")
+
+
+def write_index(folder: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict]) -> None:
+    end = start + timedelta(hours=HORIZON_HOURS)
+    window = f"{start.astimezone(IST):%d %b %Y, %H:%M} to {end.astimezone(IST):%d %b %Y, %H:%M} IST"
+    entries = []
+    for area_id, area in STUDY_AREAS.items():
+        rain = sum(slot["rain_mm"] for slot in forecasts[area_id]["intervals"])
+        entries.append(f'<li><a href="{area_id}.html">{escape(area.name)}</a> · {rain:g} mm forecast rain</li>')
+    links = "\n".join(entries)
+    (folder / "index.html").write_text(
+        f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Three-hour flood forecast maps</title>
+  <style>
+    body {{ max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }}
+    h1 {{ line-height: 1.2; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Three-hour flood forecast maps</h1>
+    <p>{window}</p>
+    <p>Rain source is NOAA GFS ({cycle:%d %b %Y, %H:%M} UTC model cycle).</p>
+    <ul>
+      {links}
+    </ul>
+    <p>Each map covers a 900 m square and shows simulated surface water from forecast rain.</p>
+  </main>
+</body>
+</html>
+""",
+        encoding="utf-8",
+    )
+
+
+def build_maps(output: Path, forecast_dir: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict]) -> Path:
+    expected = ["index.html"]
+    for area_id in STUDY_AREAS:
+        expected.extend((f"{area_id}.tif", f"{area_id}.html"))
+
+    if all((output / name).is_file() for name in expected):
+        return output / "index.html"
+    if output.exists():
+        raise ValueError(f"An incomplete forecast folder already exists at {output}.")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as scratch:
+        staging = Path(scratch) / "maps"
+        staging.mkdir()
+        for area_id in STUDY_AREAS:
+            depth = staging / f"{area_id}.tif"
+            roads = Path("data", f"{area_id}_osm_map.json")
+            road_args = ["--roads", str(roads)] if roads.is_file() else []
+            subprocess.run(
+                [sys.executable, "-B", "real_terrain.py", "--area", area_id,
+                 "--forecast", str(forecast_dir / f"{area_id}_forecast.json"), "--output", str(depth)],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [sys.executable, "-B", "replay_map.py", "--area", area_id, "--replay", str(depth),
+                 "--output", str(staging / f"{area_id}.html"), *road_args],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+        write_index(staging, cycle, start, forecasts)
+        try:
+            staging.rename(output)
+        except OSError as error:
+            if error.errno not in (EEXIST, ENOTEMPTY) or not all((output / name).is_file() for name in expected):
+                raise
+    return output / "index.html"
+
+
+def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.parse_args()
+    try:
+        for elevation in {area.elevation_path for area in STUDY_AREAS.values()}:
+            if not elevation.is_file():
+                raise FileNotFoundError(f"Missing elevation tile {elevation}. See the README for downloads.")
+        now = datetime.now(UTC)
+        start = next_window(now)
+        cycle, downloads, forecasts = latest_forecast(now, start)
+        forecast_dir = save_forecasts(cycle, start, downloads, forecasts)
+        index = build_maps(Path("outputs", "nowcasts", run_name(cycle, start)), forecast_dir, cycle, start, forecasts)
+    except subprocess.CalledProcessError as error:
+        parser.error(f"{error.cmd[2]} could not build the map for {error.cmd[4]}.")
+    except (OSError, RasterioError, TypeError, ValueError) as error:
+        parser.error(str(error))
+    print(f"Open {index} to see all three forecast maps.")
+
+
+if __name__ == "__main__":
+    main()
