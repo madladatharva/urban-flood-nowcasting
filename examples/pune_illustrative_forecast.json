@@ -1,0 +1,13 @@
+{
+  "area": "pune",
+  "source": "Illustrative forecast rainfall for testing.",
+  "issued_at_utc": "2026-07-25T03:00:00Z",
+  "intervals": [
+    {"start_utc": "2026-07-25T03:00:00Z", "rain_mm": 2},
+    {"start_utc": "2026-07-25T03:30:00Z", "rain_mm": 4},
+    {"start_utc": "2026-07-25T04:00:00Z", "rain_mm": 8},
+    {"start_utc": "2026-07-25T04:30:00Z", "rain_mm": 10},
+    {"start_utc": "2026-07-25T05:00:00Z", "rain_mm": 5},
+    {"start_utc": "2026-07-25T05:30:00Z", "rain_mm": 1}
+  ]
+}

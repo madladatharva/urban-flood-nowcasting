@@ -1,8 +1,9 @@
-"""Read a three-hour replay from a single NASA IMERG cell via NOAA ERDDAP."""
+"""Read three hours of historical or forecast rainfall for a study area."""
 
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 from math import isfinite
 from typing import TextIO
 
@@ -16,6 +17,60 @@ class RainReplay:
     latitude: float
     longitude: float
     depths_mm: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class RainForecast:
+    source: str
+    issued_at_utc: datetime
+    start_utc: datetime
+    depths_mm: tuple[float, ...]
+
+
+def _forecast_time(value, field: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Forecast {field} needs an ISO timestamp with a UTC offset.") from error
+    if parsed.utcoffset() is None:
+        raise ValueError(f"Forecast {field} needs an ISO timestamp with a UTC offset.")
+    return parsed.astimezone(timezone.utc)
+
+
+def read_rain_forecast(source: TextIO, area_id: str) -> RainForecast:
+    """Read pilot-average accumulations over six contiguous half-hour intervals."""
+    forecast = json.load(source)
+    if not isinstance(forecast, dict):
+        raise ValueError("Expected a rainfall forecast JSON object.")
+    if forecast.get("area") != area_id:
+        raise ValueError(f"The rainfall forecast must specify area {area_id}.")
+    label = forecast.get("source")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("The rainfall forecast needs a source or an illustrative label.")
+    issued = _forecast_time(forecast.get("issued_at_utc"), "issued_at_utc")
+    intervals = forecast.get("intervals")
+    if not isinstance(intervals, list) or len(intervals) != REPLAY_STEPS:
+        raise ValueError(f"Expected {REPLAY_STEPS} half-hour rainfall forecast intervals.")
+
+    times, amounts = [], []
+    for index, interval in enumerate(intervals, start=1):
+        if not isinstance(interval, dict):
+            raise ValueError(f"Forecast interval {index} needs a start time and a rainfall amount.")
+        times.append(_forecast_time(interval.get("start_utc"), f"interval {index} start_utc"))
+        amount = interval.get("rain_mm")
+        try:
+            depth = float(amount) if type(amount) in (int, float) else float("nan")
+        except OverflowError as error:
+            raise ValueError(f"Forecast interval {index} has a rainfall amount too large to use.") from error
+        if not isfinite(depth) or depth < 0:
+            raise ValueError(f"Forecast interval {index} needs a finite, nonnegative rainfall amount in mm.")
+        amounts.append(depth)
+    if issued > times[0]:
+        raise ValueError("The rainfall forecast issue time must be at or before its first interval.")
+    if any(current - previous != timedelta(minutes=STEP_MINUTES)
+           for previous, current in zip(times, times[1:])):
+        raise ValueError("Forecast intervals must be in order with a 30-minute step and no gaps.")
+    return RainForecast(label.strip(), issued, times[0], tuple(amounts))
 
 
 def read_imerg_replay(source: TextIO, start: datetime) -> RainReplay:

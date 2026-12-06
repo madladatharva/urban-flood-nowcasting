@@ -1,4 +1,4 @@
-"""Serve a pilot's historical route comparison on localhost."""
+"""Serve a pilot's route comparison on localhost."""
 
 from argparse import ArgumentParser
 from dataclasses import dataclass
@@ -25,6 +25,10 @@ MODEL_NOTICE = (
     "Historical simulation. Route screening uses modelled depth for a single replay time. "
     "Passability, turn restrictions, and real closures require independent checks."
 )
+FORECAST_NOTICE = (
+    "Unvalidated forecast scenario. Route screening uses modelled depth for a single forecast time. "
+    "Passability, turn restrictions, and real closures require independent checks."
+)
 ROAD_ATTRIBUTION = {
     "name": "OpenStreetMap contributors",
     "licence": "ODbL",
@@ -44,7 +48,7 @@ class RequestError(Exception):
 
 
 def utc_stamp(time: datetime) -> str:
-    return time.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return time.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 @dataclass
@@ -55,6 +59,12 @@ class RouteReplay:
     study_area: str = DEFAULT_STUDY_AREA.name
     upstream_inflow_source: str | None = None
     downstream_outlet_source: str | None = None
+    forecast_issued_at_utc: str | None = None
+    rainfall_source: str | None = None
+
+    @property
+    def notice(self) -> str:
+        return FORECAST_NOTICE if self.forecast_issued_at_utc else MODEL_NOTICE
 
     def metadata(self) -> dict:
         metadata = {
@@ -62,13 +72,16 @@ class RouteReplay:
             "valid_times_utc": [utc_stamp(time) for time in self.scenarios["baseline"]],
             "scenarios": list(self.scenarios),
             "threshold_cm": FLAG_THRESHOLD_CM,
-            "notice": MODEL_NOTICE,
+            "notice": self.notice,
             "road_attribution": ROAD_ATTRIBUTION,
         }
         if self.upstream_inflow_source:
             metadata["upstream_inflow_source"] = self.upstream_inflow_source
         if self.downstream_outlet_source:
             metadata["downstream_outlet_source"] = self.downstream_outlet_source
+        if self.forecast_issued_at_utc:
+            metadata["forecast_issued_at_utc"] = self.forecast_issued_at_utc
+            metadata["rainfall_source"] = self.rainfall_source
         return metadata
 
     def nodes(self) -> dict:
@@ -125,7 +138,7 @@ class RouteReplay:
             },
             "alternative": self.describe_route(screened.alternative) if screened.alternative else None,
             "same_path": shortest == screened.alternative,
-            "notice": MODEL_NOTICE,
+            "notice": self.notice,
             "road_attribution": ROAD_ATTRIBUTION,
         }
 
@@ -169,6 +182,8 @@ def load_route_replay(
         study_area=area.name,
         upstream_inflow_source=initial["upstream_inflow_source"],
         downstream_outlet_source=initial["downstream_outlet_source"],
+        forecast_issued_at_utc=initial["forecast_issued_at_utc"],
+        rainfall_source=initial["rainfall_source"],
         graph=graph,
         coordinates={
             node: (round(lon, 6), round(lat, 6))
@@ -222,7 +237,8 @@ def serve_routes(replay: RouteReplay, port: int, viewer: bytes | None = None) ->
 
     with ThreadingHTTPServer(("127.0.0.1", port), RouteHandler) as server:
         path = "/" if viewer is not None else "/api/v1/replay"
-        print(f"{replay.study_area} replay at http://127.0.0.1:{server.server_port}{path}", flush=True)
+        kind = "forecast scenario" if replay.forecast_issued_at_utc else "replay"
+        print(f"{replay.study_area} {kind} at http://127.0.0.1:{server.server_port}{path}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

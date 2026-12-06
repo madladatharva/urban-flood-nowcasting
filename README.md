@@ -164,6 +164,20 @@ These examples use assumed rates at edge cells near the mapped Mutha and Pavana 
 
 The depth layers record rain, upstream inflow, downstream discharge, storm-drain discharge, and surface and pipe storage in litres per interval. The maps show the inflow and outlet sources and the separate volumes. The outlet settings are illustrative. An event reconstruction needs measured upstream flows, downstream water levels or a calibrated relationship between water level and discharge, and a check against observed flooding.
 
+## Run a 0–3 hour forecast scenario
+
+`--forecast` reads a rainfall forecast JSON for the selected pilot. Provide a rainfall source label, an issue time, and six consecutive half-hour intervals in order. Each `rain_mm` is the rainfall accumulated over that interval, applied uniformly over the pilot. Give every timestamp a UTC offset. The map shows when the rainfall was issued and the valid time of each simulated depth.
+
+```sh
+.venv/bin/python real_terrain.py --area pune --forecast examples/pune_illustrative_forecast.json
+.venv/bin/python replay_map.py --area pune --replay outputs/pune_forecast_depth.tif \
+  --output outputs/pune_forecast_map.html
+```
+
+The example uses assumed rainfall and starts with a dry grid. It exercises the forecast workflow with an unvalidated scenario. IMD's public Mumbai radar page publishes recent observations as images. Its district nowcast API publishes warning categories. A live radar-derived run still needs numerical rainfall forecasts that cover the pilots and the half-hour intervals. [IMD radar products](https://mausam.imd.gov.in/mumbai/index_radar.php) · [IMD API reference](https://api.imd.gov.in/public/api_reference.html)
+
+To test route screening on the forecast, use `.venv/bin/python route_server.py --area pune --replay outputs/pune_forecast_depth.tif --viewer` after downloading the pilot's roads.
+
 ## Use the local routing API
 
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.

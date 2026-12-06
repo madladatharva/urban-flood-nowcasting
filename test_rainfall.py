@@ -1,8 +1,9 @@
 import unittest
 from datetime import datetime, timedelta
 from io import StringIO
+import json
 
-from rainfall import read_imerg_replay
+from rainfall import read_imerg_replay, read_rain_forecast
 
 START = datetime.fromisoformat("2024-07-07T20:30:00Z")
 
@@ -12,6 +13,52 @@ def imerg_csv(rows):
         "time,latitude,longitude,precipitation\n"
         "UTC,degrees_north,degrees_east,MM/Hr\n" + "\n".join(rows) + "\n"
     )
+
+
+class RainForecastTests(unittest.TestCase):
+    def setUp(self):
+        self.forecast = {
+            "area": "pune",
+            "source": "Illustrative scenario",
+            "issued_at_utc": "2024-07-08T01:55:00+05:30",
+            "intervals": [
+                {"start_utc": (START + timedelta(minutes=30 * index)).isoformat(), "rain_mm": index}
+                for index in range(6)
+            ],
+        }
+
+    def read(self, area="pune"):
+        return read_rain_forecast(StringIO(json.dumps(self.forecast)), area)
+
+    def test_reads_interval_depths_and_normalizes_issue_time(self):
+        forecast = self.read()
+        self.assertEqual(forecast.issued_at_utc, START - timedelta(minutes=5))
+        self.assertEqual(forecast.start_utc, START)
+        self.assertEqual(forecast.depths_mm, (0, 1, 2, 3, 4, 5))
+
+    def test_rejects_gaps_and_missing_intervals(self):
+        intervals = self.forecast["intervals"]
+        intervals.pop(2)
+        with self.assertRaisesRegex(ValueError, "six|6 half-hour"):
+            self.read()
+        intervals.append({"start_utc": (START + timedelta(hours=3)).isoformat(), "rain_mm": 1})
+        with self.assertRaisesRegex(ValueError, "no gaps"):
+            self.read()
+
+    def test_rejects_wrong_area_future_issue_and_invalid_rainfall(self):
+        with self.assertRaisesRegex(ValueError, "specify area pcmc"):
+            self.read("pcmc")
+        self.forecast["issued_at_utc"] = "2024-07-08T02:01:00+05:30"
+        with self.assertRaisesRegex(ValueError, "at or before"):
+            self.read()
+        self.forecast["issued_at_utc"] = "2024-07-08T02:00:00"
+        with self.assertRaisesRegex(ValueError, "UTC offset"):
+            self.read()
+        self.forecast["issued_at_utc"] = START.isoformat()
+        for invalid in (-1, float("nan"), None, True):
+            with self.subTest(rain_mm=invalid), self.assertRaisesRegex(ValueError, "nonnegative"):
+                self.forecast["intervals"][0]["rain_mm"] = invalid
+                self.read()
 
 
 class RainfallReplayTests(unittest.TestCase):

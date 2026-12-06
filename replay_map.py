@@ -1,4 +1,4 @@
-"""Export a pilot's elevation and historical replay as an offline map."""
+"""Export a pilot's terrain and timed flood depths as an offline map."""
 
 from argparse import ArgumentParser
 from datetime import datetime, timedelta
@@ -43,10 +43,17 @@ def read_replay(
         ):
             raise ValueError(f"The depth layers must match the extent and projection of {area.name}.")
         if replay.count != REPLAY_STEPS or any(unit != "cm" for unit in replay.units):
-            raise ValueError("Expected six historical replay depth layers in centimetres.")
+            raise ValueError("Expected six timed depth layers in centimetres.")
 
         metadata = replay.tags()
         start = _timestamp(metadata, "replay_start_utc")
+        forecast_issued_at = None
+        rainfall_source = metadata.get("rainfall_source")
+        if "forecast_issued_at_utc" in metadata:
+            issued = _timestamp(metadata, "forecast_issued_at_utc")
+            if issued > start or not rainfall_source or not rainfall_source.strip():
+                raise ValueError("A forecast needs a rainfall source and an issue time at or before its start.")
+            forecast_issued_at = issued.isoformat()
         inflow_source = metadata.get("upstream_inflow_source")
         outlet_source = metadata.get("downstream_outlet_source")
         inlets = json.loads(metadata.get("inlets", "[]"))
@@ -109,6 +116,8 @@ def read_replay(
 
         return {
             "start": start.isoformat(),
+            "forecast_issued_at_utc": forecast_issued_at,
+            "rainfall_source": rainfall_source,
             "upstream_inflow_source": inflow_source,
             "upstream_inflow_entries": metadata.get("upstream_inflow_entries", "[]"),
             "downstream_outlet_source": outlet_source,
@@ -130,6 +139,7 @@ def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
         raise ValueError("A comparison needs a baseline with no drains and a replay with inlets.")
     if (
         comparison["forcing"] != baseline["forcing"]
+        or comparison["forecast_issued_at_utc"] != baseline["forecast_issued_at_utc"]
         or comparison["start"] != baseline["start"]
         or any(
             first["rain_mm"] != second["rain_mm"]
@@ -170,6 +180,8 @@ def map_data(
     data = {
         "study_area": area.name,
         "start": baseline["start"],
+        "forecast_issued_at_utc": baseline["forecast_issued_at_utc"],
+        "rainfall_source": baseline["rainfall_source"],
         "upstream_inflow_source": baseline["upstream_inflow_source"],
         "downstream_outlet_source": baseline["downstream_outlet_source"],
         "inlets": baseline["inlets"],
@@ -209,6 +221,9 @@ def map_data(
 
 def render_map_html(data: dict) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
+    forecast = bool(data.get("forecast_issued_at_utc"))
+    template = template.replace("__RUN_TITLE__", "flood forecast scenario" if forecast else "flood replay")
+    template = template.replace("__RUN_LABEL__", "Forecast scenario" if forecast else "Historical replay")
     template = template.replace("__STUDY_AREA__", escape(data["study_area"]))
     script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
@@ -247,7 +262,8 @@ def main() -> None:
         output_path.write_text(render_map_html(data), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
-    print(f"Open {output_path} in a browser to view the replay.")
+    kind = "forecast scenario" if data["forecast_issued_at_utc"] else "replay"
+    print(f"Open {output_path} in a browser to view the {kind}.")
 
 
 if __name__ == "__main__":

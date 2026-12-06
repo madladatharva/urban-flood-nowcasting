@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>__STUDY_AREA__ flood replay</title>
+  <title>__STUDY_AREA__ __RUN_TITLE__</title>
   <style>
     :root {
       color-scheme: light;
@@ -88,9 +88,10 @@
 <body>
   <main>
     <header>
-      <p class="eyebrow">Urban Flood Nowcasting · Historical replay</p>
-      <h1>__STUDY_AREA__ flood replay</h1>
+      <p class="eyebrow">Urban Flood Nowcasting · __RUN_LABEL__</p>
+      <h1>__STUDY_AREA__ __RUN_TITLE__</h1>
       <p id="event-date"></p>
+      <p class="note" id="forecast-source" hidden></p>
       <p class="note" id="scenario-note">Simulated depths from satellite rainfall and elevation. Depths need local validation.</p>
       <p class="note" id="upstream-source" hidden></p>
       <p class="note" id="downstream-source" hidden></p>
@@ -131,7 +132,7 @@
         <section>
           <h2>Current interval</h2>
           <dl>
-            <div><dt>Satellite rainfall</dt><dd id="rain"></dd></div>
+            <div><dt id="rain-label">Satellite rainfall</dt><dd id="rain"></dd></div>
             <div id="upstream-row" hidden><dt>Upstream inflow</dt><dd id="upstream"></dd></div>
             <div id="downstream-row" hidden><dt>Downstream discharge</dt><dd id="downstream"></dd></div>
             <div><dt>Deepest modelled cell</dt><dd id="peak"></dd></div>
@@ -187,8 +188,8 @@
       </aside>
     </div>
     <footer class="note">
-      Data: <a href="https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html">NASA GPM IMERG via NOAA</a>
-      and <a href="https://registry.opendata.aws/copernicus-dem/">Copernicus DEM GLO-30</a>.
+      Data: <span id="satellite-source"><a href="https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html">NASA GPM IMERG via NOAA</a>
+      and </span><a href="https://registry.opendata.aws/copernicus-dem/">Copernicus DEM GLO-30</a>.
       Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
       2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
       <span id="road-attribution" hidden>
@@ -277,10 +278,22 @@
         id("scenario-choice").textContent = "Use illustrative pipe network";
         id("scenario-note").textContent = "Both runs use the same rainfall and terrain. The network layout and capacities are illustrative; the depths need local validation.";
       } else {
-        id("scenario-note").textContent = "Both runs use the same satellite rainfall and terrain. Inlet locations and capacities are illustrative, and the depths need local validation.";
+        id("scenario-note").textContent = "Both runs use the same rainfall and terrain. Inlet locations and capacities are illustrative, and the depths need local validation.";
       }
     } else if (data.inlets.length) {
-      id("scenario-note").textContent = "Simulated depths with illustrative drainage, satellite rainfall and real elevation. The depths need local validation.";
+      id("scenario-note").textContent = "Simulated depths with illustrative drainage, rainfall and real elevation. The depths need local validation.";
+    }
+    if (data.forecast_issued_at_utc) {
+      const issued = data.forecast_issued_at_utc;
+      id("forecast-source").textContent =
+        "Rainfall issued " + calendar.format(new Date(issued)) + " at " + time(issued) + " IST · " + data.rainfall_source;
+      id("forecast-source").hidden = false;
+      id("timeline-title").textContent = "Forecast time";
+      id("rain-label").textContent = "Forecast rainfall";
+      id("satellite-source").hidden = true;
+      if (!data.comparison && !data.inlets.length) {
+        id("scenario-note").textContent = "Simulated depths from supplied forecast rainfall and elevation. Depths need local validation.";
+      }
     }
     if (data.roads) {
       id("road-control").hidden = false;

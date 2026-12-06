@@ -18,7 +18,7 @@ from drainage import capacity_grid_lph, read_inlets, read_network
 from grid import simulate_grid
 from inflow import read_inflow
 from outlet import read_outlets
-from rainfall import STEP_MINUTES, read_imerg_replay
+from rainfall import STEP_MINUTES, read_imerg_replay, read_rain_forecast
 
 STUDY_CRS = "EPSG:32643"  # WGS 84 / UTM zone 43N, in metres
 CELL_SIZE_M = 30
@@ -96,7 +96,9 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     add_area_argument(parser)
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
-    parser.add_argument("--rainfall", type=Path, help="NOAA ERDDAP CSV of one NASA IMERG cell")
+    rainfall_inputs = parser.add_mutually_exclusive_group()
+    rainfall_inputs.add_argument("--rainfall", type=Path, help="Historical NASA IMERG CSV")
+    rainfall_inputs.add_argument("--forecast", type=Path, help="JSON with six half-hour forecast rain amounts")
     parser.add_argument("--inflow", type=Path, help="JSON of prescribed upstream flows for the replay")
     parser.add_argument("--outlets", type=Path, help="JSON of downstream surface outlets")
     modes = parser.add_mutually_exclusive_group()
@@ -107,23 +109,24 @@ def main() -> None:
     args = parser.parse_args()
     if args.start_utc and not args.rainfall:
         parser.error("--start-utc requires --rainfall.")
-    if args.inflow and not args.rainfall:
-        parser.error("--inflow requires --rainfall to define the historical intervals.")
+    if args.inflow and not (args.rainfall or args.forecast):
+        parser.error("--inflow requires --rainfall or --forecast to define the intervals.")
     area = STUDY_AREAS[args.area]
     elevation_path = args.elevation or area.elevation_path
     suffix = (
-        ("_replay" if args.rainfall else "")
+        ("_forecast" if args.forecast else "_replay" if args.rainfall else "")
         + ("_inflow" if args.inflow else "")
         + ("_outlets" if args.outlets else "")
         + ("_network" if args.network else "_drained" if args.inlets else "")
     )
     output_path = args.output or Path(f"outputs/{args.area}{suffix}_depth.tif")
-    inputs = (elevation_path, args.rainfall, args.inflow, args.outlets, args.inlets, args.network)
+    inputs = (elevation_path, args.rainfall, args.forecast, args.inflow, args.outlets, args.inlets, args.network)
     if any(path and path.resolve() == output_path.resolve() for path in inputs):
         parser.error("The output path must differ from the input files.")
     if not elevation_path.is_file():
         parser.error(f"Elevation tile missing at {elevation_path}. See the README to download it.")
     replay = None
+    forecast = None
     inlets = []
     network = None
     inflow_source, boundary_inflows = None, ()
@@ -138,13 +141,18 @@ def main() -> None:
             longitude, latitude = area.centre
             if abs(replay.latitude - latitude) > 0.05 or abs(replay.longitude - longitude) > 0.05:
                 raise ValueError(f"The selected IMERG cell does not cover the centre of {area.name}.")
-            rain_mm_per_step = replay.depths_mm
+        elif args.forecast:
+            with args.forecast.open(encoding="utf-8") as source:
+                forecast = read_rain_forecast(source, args.area)
+        timed_rain = forecast or replay
+        if timed_rain:
+            rain_mm_per_step = timed_rain.depths_mm
             step_minutes = STEP_MINUTES
         elevations, grid_transform = load_study_elevations(elevation_path, area)
         if args.inflow:
             with args.inflow.open(encoding="utf-8") as source:
                 inflow_source, boundary_inflows = read_inflow(
-                    source, start_utc=replay.start_utc, crs=STUDY_CRS,
+                    source, start_utc=timed_rain.start_utc, crs=STUDY_CRS,
                     grid_transform=grid_transform, shape=elevations.shape,
                 )
         if args.outlets:
@@ -176,7 +184,11 @@ def main() -> None:
         parser.error(str(error))
 
     final = steps[-1]
-    output_steps = steps if replay else [final]
+    output_steps = steps if timed_rain else [final]
+    run_label = (
+        "rainfall forecast scenario" if forecast else
+        "historical satellite rainfall replay" if replay else "synthetic rainfall"
+    )
     drainage_kind = "network" if network else "inlets" if inlets else "none"
     drainage_label = {
         "network": "illustrative pipe network",
@@ -213,16 +225,15 @@ def main() -> None:
                 drained_l=step.drained_l, stored_l=step.stored_l,
                 network_stored_l=step.network_stored_l, overflow_l=step.overflow_l,
             )
-            if replay:
-                valid_time = replay.start_utc + timedelta(minutes=step.elapsed_minutes)
+            if timed_rain:
+                valid_time = timed_rain.start_utc + timedelta(minutes=step.elapsed_minutes)
                 output.update_tags(
-                    band, valid_time_utc=valid_time.isoformat(), rainfall_mm=replay.depths_mm[band - 1]
+                    band, valid_time_utc=valid_time.isoformat(), rainfall_mm=timed_rain.depths_mm[band - 1]
                 )
         output.update_tags(
             study_area=area.name,
             study_area_id=args.area,
-            scenario=("historical satellite rainfall replay" if replay else "synthetic rainfall")
-            + f"; {boundary_label}; {drainage_label}",
+            scenario=f"{run_label}; {boundary_label}; {drainage_label}",
             drainage_kind=drainage_kind,
             inlets=json.dumps([asdict(node) for node in (network.junctions if network else inlets)]),
             pipes=json.dumps([asdict(pipe) for pipe in network.pipes] if network else []),
@@ -237,21 +248,31 @@ def main() -> None:
                 downstream_outlet_source=outlet_source,
                 downstream_outlets=json.dumps([asdict(outlet) for outlet in boundary_outlets]),
             )
-        if replay:
+        if timed_rain:
+            output.update_tags(replay_start_utc=timed_rain.start_utc.isoformat())
+        if forecast:
+            output.update_tags(
+                rainfall_source=forecast.source,
+                forecast_issued_at_utc=forecast.issued_at_utc.isoformat(),
+            )
+        elif replay:
             output.update_tags(
                 rainfall_source="NASA GPM IMERG Final V07 via NOAA ERDDAP",
                 rainfall_cell_latitude=replay.latitude,
                 rainfall_cell_longitude=replay.longitude,
-                replay_start_utc=replay.start_utc.isoformat(),
             )
 
     print(f"{area.name} | {CELLS_PER_SIDE} × {CELLS_PER_SIDE} cells at {CELL_SIZE_M} m")
     print(f"Elevation range: {elevations.min():.1f} to {elevations.max():.1f} m")
-    if replay:
+    if forecast:
+        print(f"Rainfall forecast issued at {forecast.issued_at_utc.isoformat()}. {forecast.source}")
+        print(f"Forecast window starts at {forecast.start_utc.isoformat()}.")
+    elif replay:
         print(f"NASA IMERG cell: {replay.latitude:g}° N, {replay.longitude:g}° E")
         print(f"Replay begins at {replay.start_utc.isoformat()}")
-        print("Rain by half hour (mm): " + ", ".join(f"{rain:.2f}" for rain in replay.depths_mm))
-    rain_label = "Satellite rainfall" if replay else "Synthetic rainfall"
+    if timed_rain:
+        print("Rain by half hour (mm): " + ", ".join(f"{rain:.2f}" for rain in timed_rain.depths_mm))
+    rain_label = "Forecast rainfall" if forecast else "Satellite rainfall" if replay else "Synthetic rainfall"
     print(
         f"{rain_label}: {sum(rain_mm_per_step):g} mm;"
         f" water stored at {final.elapsed_minutes:g} min: {final.stored_l:,.0f} L"
