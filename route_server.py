@@ -1,8 +1,9 @@
-"""Serve a pilot's route comparison on localhost."""
+"""Serve route comparisons on localhost for a pilot or a three-pilot forecast."""
 
 from argparse import ArgumentParser
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -14,7 +15,7 @@ from rasterio.transform import xy
 from rasterio.warp import transform
 
 from real_terrain import (
-    CELLS_PER_SIDE, DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS,
+    CELLS_PER_SIDE, DEFAULT_AREA, DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS,
     StudyArea, add_area_argument, study_grid_transform,
 )
 from replay_map import map_data, read_replay, render_map_html, validate_replay_comparison
@@ -101,7 +102,7 @@ class RouteReplay:
             "road_attribution": ROAD_ATTRIBUTION,
         }
 
-    def compare(self, query: dict[str, list[str]]) -> dict:
+    def compare(self, query: dict[str, list[str]], *, api_prefix: str = "/api/v1") -> dict:
         allowed = {"start", "end", "time", "scenario"}
         if query.keys() - allowed or any(len(values) != 1 for values in query.values()):
             raise RequestError(HTTPStatus.BAD_REQUEST, "Use start, end, time and at most one scenario.")
@@ -117,12 +118,12 @@ class RouteReplay:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Choose two distinct node IDs.")
         scenario = query.get("scenario", ["baseline"])[0]
         if scenario not in self.scenarios:
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Unknown scenario. See /api/v1/replay.")
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"Unknown scenario. See {api_prefix}/replay.")
         times = self.scenarios[scenario]
         if time not in times:
-            raise RequestError(HTTPStatus.BAD_REQUEST, "Choose an available replay time from /api/v1/replay.")
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"Choose an available replay time from {api_prefix}/replay.")
         if start not in self.graph.positions or end not in self.graph.positions:
-            raise RequestError(HTTPStatus.NOT_FOUND, "Choose nodes from /api/v1/nodes.")
+            raise RequestError(HTTPStatus.NOT_FOUND, f"Choose nodes from {api_prefix}/nodes.")
         shortest = shortest_path(self.graph, start, end)
         if shortest is None:
             raise RequestError(HTTPStatus.NOT_FOUND, "No mapped route connects these nodes in the study area.")
@@ -202,32 +203,43 @@ def load_route_replay(
     )
 
 
-def handle_get(replay: RouteReplay, target: str) -> tuple[HTTPStatus, dict]:
+def handle_get(replay: RouteReplay, target: str, *, api_prefix: str = "/api/v1") -> tuple[HTTPStatus, dict]:
     try:
         try:
             url = urlsplit(target)
             query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=4)
         except ValueError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Invalid query parameters.") from error
-        if url.path == "/api/v1/routes":
-            return HTTPStatus.OK, replay.compare(query)
-        if url.path in ("/api/v1/replay", "/api/v1/nodes"):
+        if url.path == f"{api_prefix}/routes":
+            return HTTPStatus.OK, replay.compare(query, api_prefix=api_prefix)
+        if url.path in (f"{api_prefix}/replay", f"{api_prefix}/nodes"):
             if query:
                 raise RequestError(HTTPStatus.BAD_REQUEST, "This endpoint takes no query parameters.")
             return HTTPStatus.OK, replay.metadata() if url.path.endswith("/replay") else replay.nodes()
-        raise RequestError(HTTPStatus.NOT_FOUND, "Unknown endpoint. See /api/v1/replay.")
+        raise RequestError(HTTPStatus.NOT_FOUND, f"Unknown endpoint. See {api_prefix}/replay.")
     except RequestError as error:
         return error.status, {"error": error.status.phrase, "message": str(error)}
 
 
-def serve_routes(replay: RouteReplay, port: int, viewer: bytes | None = None) -> None:
+def serve_response(
+    replays: dict[str, RouteReplay], pages: dict[str, bytes], target: str,
+) -> tuple[HTTPStatus, bytes, str]:
+    if target in pages:
+        return HTTPStatus.OK, pages[target], "text/html"
+    prefix = "" if "" in replays else target.partition("?")[0].partition("/api/v1/")[0]
+    replay = replays.get(prefix)
+    if replay is None:
+        status = HTTPStatus.NOT_FOUND
+        data = {"error": status.phrase, "message": "Unknown pilot or endpoint. Choose a pilot at /."}
+    else:
+        status, data = handle_get(replay, target, api_prefix=f"{prefix}/api/v1")
+    return status, json.dumps(data, allow_nan=False).encode("utf-8"), "application/json"
+
+
+def serve_routes(replays: dict[str, RouteReplay], pages: dict[str, bytes], port: int, label: str) -> None:
     class RouteHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path == "/" and viewer is not None:
-                status, body, content_type = HTTPStatus.OK, viewer, "text/html"
-            else:
-                status, data = handle_get(replay, self.path)
-                body, content_type = json.dumps(data, allow_nan=False).encode("utf-8"), "application/json"
+            status, body, content_type = serve_response(replays, pages, self.path)
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type + "; charset=utf-8")
@@ -240,42 +252,104 @@ def serve_routes(replay: RouteReplay, port: int, viewer: bytes | None = None) ->
                 pass
 
     with ThreadingHTTPServer(("127.0.0.1", port), RouteHandler) as server:
-        path = "/" if viewer is not None else "/api/v1/replay"
-        kind = "forecast scenario" if replay.forecast_issued_at_utc else "replay"
-        print(f"{replay.study_area} {kind} at http://127.0.0.1:{server.server_port}{path}", flush=True)
+        path = "/" if "/" in pages else "/api/v1/replay"
+        print(f"{label} at http://127.0.0.1:{server.server_port}{path}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
 
 
+def render_route_viewer(
+    area_id: str, replay: RouteReplay, roads: Path, depths: Path, network: Path | None = None,
+    *, elevation: Path | None = None, pilot_links: dict[str, str] | None = None,
+) -> bytes:
+    area = STUDY_AREAS[area_id]
+    data = map_data(elevation or area.elevation_path, depths, network, roads, area=area)
+    data["live_routes"] = True
+    demo_route = DEMO_ROUTES.get(area_id)
+    if demo_route and all(node in replay.graph.positions for node in demo_route):
+        data["route_example"] = demo_route
+    return render_map_html(data, pilot_links=pilot_links, current_pilot=f"/pilots/{area_id}/").encode("utf-8")
+
+
+def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, bytes]]:
+    pilot_links = {f"/pilots/{area_id}/": area.name for area_id, area in STUDY_AREAS.items()}
+    replays = {}
+    pages = {}
+    valid_times = None
+    for area_id, area in STUDY_AREAS.items():
+        roads = Path("data", f"{area_id}_osm_map.json")
+        depths = folder / f"{area_id}.tif"
+        replay = load_route_replay(roads, depths, None, area=area)
+        if not replay.forecast_issued_at_utc:
+            raise ValueError(f"{depths} needs to contain a timed rainfall forecast.")
+        times = tuple(replay.scenarios["baseline"])
+        if valid_times is not None and times != valid_times:
+            raise ValueError("Choose one forecast folder with the same forecast times for every pilot.")
+        valid_times = times
+        prefix = f"/pilots/{area_id}"
+        replays[prefix] = replay
+        pages[prefix + "/"] = render_route_viewer(area_id, replay, roads, depths, pilot_links=pilot_links)
+    links = "\n".join(f'<li><a href="{path}">{escape(name)}</a></li>' for path, name in pilot_links.items())
+    pages["/"] = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flood forecast route viewer</title>
+  <style>
+    body {{ max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Flood forecast route viewer</h1>
+    <p>Choose a pilot to compare routes at a forecast time.</p>
+    <ul>
+      {links}
+    </ul>
+  </main>
+</body>
+</html>
+""".encode("utf-8")
+    return replays, pages
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     add_area_argument(parser)
+    parser.set_defaults(area=None)
     parser.add_argument("--roads", type=Path, help="Override the OpenStreetMap extract for this pilot")
     parser.add_argument("--replay", type=Path, help="Override the baseline replay for this pilot")
     parser.add_argument("--network-replay", type=Path, help="Optional replay with the pipe network")
     parser.add_argument("--viewer", action="store_true", help="Serve the interactive route map at /")
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for the viewer")
+    parser.add_argument("--forecast-run", type=Path, help="Show all pilots from one nowcast.py output folder")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535.")
-    area = STUDY_AREAS[args.area]
-    roads_path = args.roads or Path(f"data/{args.area}_osm_map.json")
-    replay_path = args.replay or Path(f"outputs/{args.area}_replay_depth.tif")
+    if args.forecast_run and any((args.area, args.roads, args.replay, args.network_replay, args.elevation)):
+        parser.error("--forecast-run uses the default road and elevation files for every pilot.")
     try:
+        if args.forecast_run:
+            replays, pages = load_forecast_site(args.forecast_run)
+            serve_routes(replays, pages, args.port, "Three-pilot forecast route viewer")
+            return
+
+        area_id = args.area or DEFAULT_AREA
+        area = STUDY_AREAS[area_id]
+        roads_path = args.roads or Path(f"data/{area_id}_osm_map.json")
+        replay_path = args.replay or Path(f"outputs/{area_id}_replay_depth.tif")
         replay = load_route_replay(roads_path, replay_path, args.network_replay, area=area)
-        viewer = None
+        pages = {}
         if args.viewer:
-            elevation_path = args.elevation or area.elevation_path
-            data = map_data(elevation_path, replay_path, args.network_replay, roads_path, area=area)
-            data["live_routes"] = True
-            demo_route = DEMO_ROUTES.get(args.area)
-            if demo_route and all(node in replay.graph.positions for node in demo_route):
-                data["route_example"] = demo_route
-            viewer = render_map_html(data).encode("utf-8")
-        serve_routes(replay, args.port, viewer)
+            pages["/"] = render_route_viewer(
+                area_id, replay, roads_path, replay_path, args.network_replay, elevation=args.elevation,
+            )
+        kind = "forecast scenario" if replay.forecast_issued_at_utc else "replay"
+        serve_routes({"": replay}, pages, args.port, f"{area.name} {kind}")
     except (OSError, ValueError, RasterioError) as error:
         parser.error(str(error))
 

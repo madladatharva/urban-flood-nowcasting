@@ -1,9 +1,13 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
+import json
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 
-from route_server import RouteReplay, handle_get
+from route_server import RouteReplay, handle_get, load_forecast_site, serve_response
 from routing import Edge, RoadGraph
 
 
@@ -62,6 +66,31 @@ class RouteAPITests(unittest.TestCase):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual([node["id"] for node in body["nodes"]], [1, 2, 3, 4])
         self.assertEqual(body["nodes"][2]["grid_point"], (0, 1))
+
+    def test_forecast_requests_use_the_selected_pilots_road_graph(self):
+        pune = replace(self.replay, study_area="Sinhagad Road, Pune",
+                       graph=RoadGraph({10: (0, 0)}, {}), coordinates={10: (73.82, 18.48)})
+        replays = {"/pilots/kurla": self.replay, "/pilots/pune": pune}
+        status, body, _ = serve_response(replays, {}, "/pilots/pune/api/v1/nodes")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual([node["id"] for node in json.loads(body)["nodes"]], [10])
+        query = "?start=1&end=2&time=2024-07-07T23:30:00Z"
+        status, body, _ = serve_response(replays, {}, "/pilots/kurla/api/v1/routes" + query)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(json.loads(body)["shortest"]["node_ids"], [1, 2])
+        status, body, _ = serve_response(replays, {}, "/pilots/pune/api/v1/routes" + query)
+        self.assertEqual(status, HTTPStatus.NOT_FOUND)
+        self.assertIn("/pilots/pune/api/v1/nodes", json.loads(body)["message"])
+        self.assertEqual(serve_response(replays, {}, "/api/v1/nodes")[0], HTTPStatus.NOT_FOUND)
+
+    def test_forecast_site_rejects_pilots_from_different_windows(self):
+        time = next(iter(self.replay.scenarios["baseline"]))
+        forecast = replace(self.replay, forecast_issued_at_utc="2024-07-07T22:00:00Z")
+        different = replace(forecast, scenarios={"baseline": {time + timedelta(hours=1): [10, 0]}})
+        with patch("route_server.load_route_replay", side_effect=[forecast, different]):
+            with patch("route_server.render_route_viewer", return_value=b"example"):
+                with self.assertRaisesRegex(ValueError, "same forecast times"):
+                    load_forecast_site(Path("outputs/forecast"))
 
 
 if __name__ == "__main__":

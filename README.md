@@ -213,6 +213,17 @@ This example covers 03:30–06:30 IST on 25 July 2024, the same window as the Pu
 
 ## Use the local routing API
 
+Open all three pilots from a single forecast folder created by `nowcast.py`:
+
+```sh
+.venv/bin/python route_server.py \
+  --forecast-run outputs/nowcasts/archive/20240724T18Z_20240724T22Z
+```
+
+Open [the local forecast viewer](http://127.0.0.1:8000/). Select a pilot, use the timeline, and pick two road nodes to compare routes. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where the area is `kurla`, `pune`, or `pcmc`.
+
+### Open one pilot or a historical replay
+
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.
 
 ```sh

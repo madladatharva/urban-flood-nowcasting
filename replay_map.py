@@ -228,12 +228,22 @@ def map_data(
     return data
 
 
-def render_map_html(data: dict) -> str:
+def render_map_html(
+    data: dict, *, pilot_links: dict[str, str] | None = None, current_pilot: str | None = None,
+) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
     forecast = bool(data.get("forecast_issued_at_utc"))
     template = template.replace("__RUN_TITLE__", "flood forecast scenario" if forecast else "flood replay")
     template = template.replace("__RUN_LABEL__", "Forecast scenario" if forecast else "Historical replay")
     template = template.replace("__STUDY_AREA__", escape(data["study_area"]))
+    nav = ""
+    if pilot_links:
+        links = []
+        for path, name in pilot_links.items():
+            current = ' aria-current="page"' if path == current_pilot else ""
+            links.append(f'<a href="{escape(path, quote=True)}"{current}>{escape(name)}</a>')
+        nav = '<nav aria-label="Study areas">' + " ".join(links) + "</nav>"
+    template = template.replace("__PILOT_NAV__", nav, 1)
     script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     return template.replace("__ROUTE_PICKER_JS__", script, 1).replace("__REPLAY_DATA__", encoded, 1)

@@ -19,6 +19,8 @@
     body { margin: 0; background: var(--paper); color: var(--ink); }
     main { width: min(1100px, 100% - 40px); margin: 0 auto; padding: 28px 0 24px; }
     header { margin-bottom: 24px; }
+    header nav { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-bottom: 18px; font-size: .9rem; }
+    header nav [aria-current="page"] { color: var(--ink); font-weight: 700; }
     .eyebrow { margin: 0 0 6px; font-size: .82rem; font-weight: 650; color: var(--muted); }
     h1 { font: 500 clamp(2.1rem, 5vw, 3.4rem)/1.04 Georgia, serif; margin: 0 0 10px; }
     h2 { font-size: 1rem; margin: 0 0 12px; }
@@ -88,6 +90,7 @@
 <body>
   <main>
     <header>
+      __PILOT_NAV__
       <p class="eyebrow">Urban Flood Nowcasting · __RUN_LABEL__</p>
       <h1>__STUDY_AREA__ __RUN_TITLE__</h1>
       <p id="event-date"></p>

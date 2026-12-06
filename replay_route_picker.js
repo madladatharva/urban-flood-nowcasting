@@ -18,7 +18,7 @@ function createRoutePicker(redraw) {
 
   async function load(example) {
     try {
-      const response = await fetch("/api/v1/nodes");
+      const response = await fetch("api/v1/nodes");
       if (!response.ok) throw new Error("Road nodes unavailable.");
       const body = await response.json();
       state.nodes = new Map(body.nodes.map(node => [node.id, node]));
@@ -93,7 +93,7 @@ function createRoutePicker(redraw) {
     request = active;
     state.result = null;
     state.status = "Calculating routes…";
-    fetch("/api/v1/routes?" + key, { signal: active.signal })
+    fetch("api/v1/routes?" + key, { signal: active.signal })
       .then(async response => {
         const body = await response.json();
         if (request !== active) return;
