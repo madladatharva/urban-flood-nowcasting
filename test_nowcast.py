@@ -40,3 +40,26 @@ class NowcastTests(TestCase):
                     build_maps(output, Path(scratch, "inputs"), timestamp, timestamp, {})
             self.assertFalse(output.exists())
             self.assertEqual(list(output.parent.iterdir()), [])
+
+    def test_drainage_maps_compare_two_runs_from_the_same_rainfall(self):
+        timestamp = datetime(2026, 12, 6, 0, tzinfo=UTC)
+        with TemporaryDirectory() as scratch:
+            output = Path(scratch, "forecast")
+            forecast_dir = Path(scratch, "inputs")
+            forecasts = {area_id: {"intervals": []} for area_id in ("kurla", "pune", "pcmc")}
+
+            def run(command, **_):
+                Path(command[command.index("--output") + 1]).touch()
+
+            with patch("nowcast.subprocess.run", side_effect=run) as process:
+                build_maps(output, forecast_dir, timestamp, timestamp, forecasts, compare_drainage=True)
+            self.assertEqual(process.call_count, 9)
+            for index, area_id in enumerate(forecasts):
+                baseline, network, viewer = [
+                    request.args[0] for request in process.call_args_list[index * 3: index * 3 + 3]
+                ]
+                self.assertEqual(baseline[:7], network[:7])
+                self.assertEqual(Path(network[network.index("--network") + 1]).name,
+                                 f"{area_id}_illustrative_network.json")
+                self.assertEqual(viewer[viewer.index("--compare-replay") + 1], network[network.index("--output") + 1])
+                self.assertTrue((output / f"{area_id}_network.tif").is_file())

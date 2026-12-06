@@ -275,13 +275,18 @@ def render_route_viewer(
 
 def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, bytes]]:
     pilot_links = {f"/pilots/{area_id}/": area.name for area_id, area in STUDY_AREAS.items()}
+    networks = {area_id: folder / f"{area_id}_network.tif" for area_id in STUDY_AREAS}
+    present = {area_id for area_id, path in networks.items() if path.is_file()}
+    if present and present != STUDY_AREAS.keys():
+        raise ValueError("A forecast drainage comparison needs a network depth file for every pilot.")
     replays = {}
     pages = {}
     valid_times = None
     for area_id, area in STUDY_AREAS.items():
         roads = Path("data", f"{area_id}_osm_map.json")
         depths = folder / f"{area_id}.tif"
-        replay = load_route_replay(roads, depths, None, area=area)
+        network = networks[area_id] if area_id in present else None
+        replay = load_route_replay(roads, depths, network, area=area)
         if not replay.forecast_issued_at_utc:
             raise ValueError(f"{depths} needs to contain a timed rainfall forecast.")
         times = tuple(replay.scenarios["baseline"])
@@ -290,7 +295,7 @@ def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, 
         valid_times = times
         prefix = f"/pilots/{area_id}"
         replays[prefix] = replay
-        pages[prefix + "/"] = render_route_viewer(area_id, replay, roads, depths, pilot_links=pilot_links)
+        pages[prefix + "/"] = render_route_viewer(area_id, replay, roads, depths, network, pilot_links=pilot_links)
     links = "\n".join(f'<li><a href="{path}">{escape(name)}</a></li>' for path, name in pilot_links.items())
     pages["/"] = f"""<!doctype html>
 <html lang="en">

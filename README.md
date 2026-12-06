@@ -211,6 +211,17 @@ Supply both timestamps to `nowcast.py` to rebuild the three maps for a historica
 
 This example covers 03:30–06:30 IST on 25 July 2024, the same window as the Pune and PCMC satellite replays. The command uses the NOAA file index to fetch only the required surface precipitation records and checks that all four layers reached the archive before or at the window start. Open the printed index under `outputs/nowcasts/archive/`. These maps use forecast rain and a dry initial grid. Comparing them with the historical rain replay can reveal differences in the rainfall input. Checking street flood depths requires separate flood observations. [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA partial downloads](https://nomads.ncep.noaa.gov/info.php?page=fastdownload)
 
+### Compare illustrative drainage in the forecast
+
+Add `--compare-drainage` to either forecast command. For the July example, run:
+
+```sh
+.venv/bin/python nowcast.py --compare-drainage \
+  --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
+```
+
+This creates a folder ending in `_drainage`. Toggle **Use illustrative pipe network** on each map to compare the same rainfall with and without drains. The model can store water in junctions, discharge it through an outfall, and return excess water to the surface. The [Kurla layout](examples/kurla_illustrative_network.json), [Pune layout](examples/pune_illustrative_network.json), and [PCMC layout](examples/pcmc_illustrative_network.json) use assumed locations and capacities. The Pune and PCMC inlet cells were selected from modelled pooling in this example.
+
 ## Use the local routing API
 
 Open all three pilots from a single forecast folder created by `nowcast.py`:
@@ -221,6 +232,8 @@ Open all three pilots from a single forecast folder created by `nowcast.py`:
 ```
 
 Open [the local forecast viewer](http://127.0.0.1:8000/). Select a pilot, use the timeline, and pick two road nodes to compare routes. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where the area is `kurla`, `pune`, or `pcmc`.
+
+Point `--forecast-run` at a `_drainage` folder to screen a trip in both scenarios. The map recalculates the route when you toggle the network. API callers can choose the scenario with `scenario=baseline` or `scenario=network`.
 
 ### Open one pilot or a historical replay
 

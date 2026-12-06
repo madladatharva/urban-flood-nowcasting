@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -91,6 +92,13 @@ class RouteAPITests(unittest.TestCase):
             with patch("route_server.render_route_viewer", return_value=b"example"):
                 with self.assertRaisesRegex(ValueError, "same forecast times"):
                     load_forecast_site(Path("outputs/forecast"))
+
+    def test_forecast_site_rejects_an_incomplete_drainage_comparison(self):
+        with TemporaryDirectory() as scratch:
+            forecast = Path(scratch)
+            (forecast / "kurla_network.tif").touch()
+            with self.assertRaisesRegex(ValueError, "network depth file for every pilot"):
+                load_forecast_site(forecast)
 
 
 if __name__ == "__main__":

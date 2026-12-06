@@ -1,0 +1,12 @@
+{
+  "junctions": [
+    {"name": "Demo A", "latitude": 18.478820, "longitude": 73.821578, "inlet_lps": 18, "storage_l": 7000},
+    {"name": "Demo B", "latitude": 18.478292, "longitude": 73.823855, "inlet_lps": 16, "storage_l": 6000},
+    {"name": "Shared junction", "latitude": 18.481550, "longitude": 73.824685, "inlet_lps": 0, "storage_l": 12000}
+  ],
+  "pipes": [
+    {"from": "Demo A", "to": "Shared junction", "capacity_lps": 11},
+    {"from": "Demo B", "to": "Shared junction", "capacity_lps": 9},
+    {"from": "Shared junction", "to": null, "capacity_lps": 5}
+  ]
+}
