@@ -104,11 +104,14 @@ def main() -> None:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--inlets", type=Path, help="CSV of independent inlet sinks")
     modes.add_argument("--network", type=Path, help="JSON of junctions, pipes and an outfall")
+    parser.add_argument("--block-outfalls", action="store_true", help="Set all outfall capacities to zero")
     parser.add_argument("--start-utc", help="Override the historical replay start for this pilot")
     parser.add_argument("--output", type=Path, help="Path for the resulting GeoTIFF")
     args = parser.parse_args()
     if args.start_utc and not args.rainfall:
         parser.error("--start-utc requires --rainfall.")
+    if args.block_outfalls and not args.network:
+        parser.error("--block-outfalls requires --network.")
     if args.inflow and not (args.rainfall or args.forecast):
         parser.error("--inflow requires --rainfall or --forecast to define the intervals.")
     area = STUDY_AREAS[args.area]
@@ -118,6 +121,7 @@ def main() -> None:
         + ("_inflow" if args.inflow else "")
         + ("_outlets" if args.outlets else "")
         + ("_network" if args.network else "_drained" if args.inlets else "")
+        + ("_blocked" if args.block_outfalls else "")
     )
     output_path = args.output or Path(f"outputs/{args.area}{suffix}_depth.tif")
     inputs = (elevation_path, args.rainfall, args.forecast, args.inflow, args.outlets, args.inlets, args.network)
@@ -170,6 +174,8 @@ def main() -> None:
                 network = read_network(
                     source, crs=STUDY_CRS, grid_transform=grid_transform, shape=elevations.shape
                 )
+            if args.block_outfalls:
+                network = network.with_blocked_outfalls()
         steps = simulate_grid(
             elevations.tolist(),
             rain_mm_per_step,
@@ -191,7 +197,7 @@ def main() -> None:
     )
     drainage_kind = "network" if network else "inlets" if inlets else "none"
     drainage_label = {
-        "network": "illustrative pipe network",
+        "network": "illustrative pipe network with blocked outfalls" if args.block_outfalls else "illustrative pipe network",
         "inlets": "illustrative inlet sinks",
         "none": "no drains",
     }[drainage_kind]

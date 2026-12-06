@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from real_terrain import DEFAULT_STUDY_AREA
+from replay_map import read_drainage_comparisons
 from route_server import RouteReplay, handle_get, load_forecast_site, serve_response
 from routing import Edge, RoadGraph
 
@@ -99,6 +101,26 @@ class RouteAPITests(unittest.TestCase):
             (forecast / "kurla_network.tif").touch()
             with self.assertRaisesRegex(ValueError, "network depth file for every pilot"):
                 load_forecast_site(forecast)
+
+    def test_blocked_comparison_accepts_only_a_change_in_outfall_capacities(self):
+        baseline = {
+            "inlets": [], "forcing": ["forecast"], "forecast_issued_at_utc": "issued",
+            "model_initialized_at_utc": "cycle", "start": "start",
+            "frames": [{"rain_mm": 3, "upstream_l": 0, "downstream_l": 0}],
+            "upstream_inflow_source": None, "upstream_inflow_entries": None,
+            "downstream_outlet_source": None, "downstream_outlets": None,
+        }
+        internal = {"source": 0, "target": 1, "capacity_lps": 9}
+        outlet = {"source": 1, "target": None, "capacity_lps": 4}
+        network = dict(baseline, inlets=["A", "B"], pipes=[internal, outlet], drainage_kind="network")
+        blocked_outlet = dict(outlet, capacity_lps=0)
+        blocked = dict(network, pipes=[internal, blocked_outlet])
+        altered = dict(network, pipes=[dict(internal, capacity_lps=0), blocked_outlet])
+        with patch("replay_map.read_replay", side_effect=[network, blocked, network, altered]):
+            args = (baseline, Path("open.tif"), Path("blocked.tif"), (30, 30), None)
+            self.assertEqual(list(read_drainage_comparisons(*args, area=DEFAULT_STUDY_AREA)), ["network", "blocked"])
+            with self.assertRaisesRegex(ValueError, "only its outfalls closed"):
+                read_drainage_comparisons(*args, area=DEFAULT_STUDY_AREA)
 
 
 if __name__ == "__main__":

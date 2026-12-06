@@ -18,7 +18,7 @@ from real_terrain import (
     CELLS_PER_SIDE, DEFAULT_AREA, DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS,
     StudyArea, add_area_argument, study_grid_transform,
 )
-from replay_map import map_data, read_replay, render_map_html, validate_replay_comparison
+from replay_map import map_data, read_drainage_comparisons, read_replay, render_map_html
 from roads import FLAG_THRESHOLD_CM, read_osm
 from routing import RoadGraph, Route, build_road_graph, screen_route, shortest_path
 
@@ -159,19 +159,17 @@ class RouteReplay:
 
 def load_route_replay(
     roads: Path, baseline: Path, network_replay: Path | None, *, area: StudyArea = DEFAULT_STUDY_AREA,
+    blocked_replay: Path | None = None,
 ) -> RouteReplay:
     grid_transform = study_grid_transform(area)
     shape = (CELLS_PER_SIDE, CELLS_PER_SIDE)
     initial = read_replay(baseline, shape, grid_transform, area=area)
     if initial["inlets"]:
         raise ValueError("The baseline replay must have no drains.")
-    datasets = {"baseline": initial}
-    if network_replay is not None:
-        network = read_replay(network_replay, shape, grid_transform, area=area)
-        validate_replay_comparison(initial, network)
-        if network["drainage_kind"] != "network":
-            raise ValueError("--network-replay needs a replay with a pipe network.")
-        datasets["network"] = network
+    comparisons = read_drainage_comparisons(initial, network_replay, blocked_replay, shape, grid_transform, area=area)
+    if network_replay is not None and comparisons["network"]["drainage_kind"] != "network":
+        raise ValueError("--network-replay needs a replay with a pipe network.")
+    datasets = {"baseline": initial, **comparisons}
 
     with roads.open(encoding="utf-8") as source:
         graph = build_road_graph(
@@ -262,10 +260,10 @@ def serve_routes(replays: dict[str, RouteReplay], pages: dict[str, bytes], port:
 
 def render_route_viewer(
     area_id: str, replay: RouteReplay, roads: Path, depths: Path, network: Path | None = None,
-    *, elevation: Path | None = None, pilot_links: dict[str, str] | None = None,
+    *, elevation: Path | None = None, pilot_links: dict[str, str] | None = None, blocked: Path | None = None,
 ) -> bytes:
     area = STUDY_AREAS[area_id]
-    data = map_data(elevation or area.elevation_path, depths, network, roads, area=area)
+    data = map_data(elevation or area.elevation_path, depths, network, roads, area=area, blocked_path=blocked)
     data["live_routes"] = True
     demo_route = DEMO_ROUTES.get(area_id)
     if demo_route and all(node in replay.graph.positions for node in demo_route):
@@ -279,6 +277,10 @@ def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, 
     present = {area_id for area_id, path in networks.items() if path.is_file()}
     if present and present != STUDY_AREAS.keys():
         raise ValueError("A forecast drainage comparison needs a network depth file for every pilot.")
+    blocked_paths = {area_id: folder / f"{area_id}_blocked.tif" for area_id in STUDY_AREAS}
+    blocked_pilots = {area_id for area_id, path in blocked_paths.items() if path.is_file()}
+    if blocked_pilots and (blocked_pilots != STUDY_AREAS.keys() or blocked_pilots != present):
+        raise ValueError("A forecast blockage comparison needs open and blocked depth files for every pilot.")
     replays = {}
     pages = {}
     valid_times = None
@@ -286,7 +288,8 @@ def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, 
         roads = Path("data", f"{area_id}_osm_map.json")
         depths = folder / f"{area_id}.tif"
         network = networks[area_id] if area_id in present else None
-        replay = load_route_replay(roads, depths, network, area=area)
+        blocked = blocked_paths[area_id] if area_id in blocked_pilots else None
+        replay = load_route_replay(roads, depths, network, area=area, blocked_replay=blocked)
         if not replay.forecast_issued_at_utc:
             raise ValueError(f"{depths} needs to contain a timed rainfall forecast.")
         times = tuple(replay.scenarios["baseline"])
@@ -295,7 +298,9 @@ def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, 
         valid_times = times
         prefix = f"/pilots/{area_id}"
         replays[prefix] = replay
-        pages[prefix + "/"] = render_route_viewer(area_id, replay, roads, depths, network, pilot_links=pilot_links)
+        pages[prefix + "/"] = render_route_viewer(
+            area_id, replay, roads, depths, network, pilot_links=pilot_links, blocked=blocked,
+        )
     links = "\n".join(f'<li><a href="{path}">{escape(name)}</a></li>' for path, name in pilot_links.items())
     pages["/"] = f"""<!doctype html>
 <html lang="en">
@@ -328,6 +333,7 @@ def main() -> None:
     parser.add_argument("--roads", type=Path, help="Override the OpenStreetMap extract for this pilot")
     parser.add_argument("--replay", type=Path, help="Override the baseline replay for this pilot")
     parser.add_argument("--network-replay", type=Path, help="Optional replay with the pipe network")
+    parser.add_argument("--blocked-replay", type=Path, help="Optional replay with the same network outfalls closed")
     parser.add_argument("--viewer", action="store_true", help="Serve the interactive route map at /")
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for the viewer")
     parser.add_argument("--forecast-run", type=Path, help="Show all pilots from one nowcast.py output folder")
@@ -335,7 +341,7 @@ def main() -> None:
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535.")
-    if args.forecast_run and any((args.area, args.roads, args.replay, args.network_replay, args.elevation)):
+    if args.forecast_run and any((args.area, args.roads, args.replay, args.network_replay, args.blocked_replay, args.elevation)):
         parser.error("--forecast-run uses the default road and elevation files for every pilot.")
     try:
         if args.forecast_run:
@@ -347,11 +353,13 @@ def main() -> None:
         area = STUDY_AREAS[area_id]
         roads_path = args.roads or Path(f"data/{area_id}_osm_map.json")
         replay_path = args.replay or Path(f"outputs/{area_id}_replay_depth.tif")
-        replay = load_route_replay(roads_path, replay_path, args.network_replay, area=area)
+        replay = load_route_replay(roads_path, replay_path, args.network_replay, area=area,
+                                   blocked_replay=args.blocked_replay)
         pages = {}
         if args.viewer:
             pages["/"] = render_route_viewer(
-                area_id, replay, roads_path, replay_path, args.network_replay, elevation=args.elevation,
+                area_id, replay, roads_path, replay_path, args.network_replay,
+                elevation=args.elevation, blocked=args.blocked_replay,
             )
         kind = "forecast scenario" if replay.forecast_issued_at_utc else "replay"
         serve_routes({"": replay}, pages, args.port, f"{area.name} {kind}")

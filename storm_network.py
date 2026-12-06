@@ -1,6 +1,6 @@
 """A capacity-limited drainage graph with junction storage and surface overflow."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 
 
@@ -32,6 +32,13 @@ class NetworkStep:
 class DrainageNetwork:
     junctions: tuple[Junction, ...]
     pipes: tuple[Pipe, ...]
+
+    def with_blocked_outfalls(self) -> "DrainageNetwork":
+        """Close every outfall while keeping the inlets, storage, and internal pipes."""
+        if not any(pipe.target is None and pipe.capacity_lps > 0 for pipe in self.pipes):
+            raise ValueError("Blocking outfalls needs a network with at least one open outfall.")
+        pipes = tuple(replace(pipe, capacity_lps=0) if pipe.target is None else pipe for pipe in self.pipes)
+        return replace(self, pipes=pipes)
 
     def validate(self, rows: int, columns: int) -> None:
         if not self.junctions:

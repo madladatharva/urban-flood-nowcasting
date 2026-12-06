@@ -171,6 +171,35 @@ def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
         raise ValueError("A drainage comparison must use the same downstream outlet settings in both runs.")
 
 
+def read_drainage_comparisons(
+    baseline: dict, network_path: Path | None, blocked_path: Path | None,
+    shape: tuple[int, int], grid_transform, *, area: StudyArea,
+) -> dict[str, dict]:
+    if blocked_path and not network_path:
+        raise ValueError("A blocked-outfall comparison needs the matching open network replay.")
+    if not network_path:
+        return {}
+    network = read_replay(network_path, shape, grid_transform, area=area)
+    validate_replay_comparison(baseline, network)
+    comparisons = {"network": network}
+    if blocked_path:
+        blocked = read_replay(blocked_path, shape, grid_transform, area=area)
+        validate_replay_comparison(baseline, blocked)
+        expected_pipes = [
+            dict(pipe, capacity_lps=0) if pipe["target"] is None else pipe for pipe in network["pipes"]
+        ]
+        if (
+            network["drainage_kind"] != "network"
+            or blocked["drainage_kind"] != "network"
+            or network["inlets"] != blocked["inlets"]
+            or network["pipes"] == expected_pipes
+            or blocked["pipes"] != expected_pipes
+        ):
+            raise ValueError("The blocked replay must match the open network with only its outfalls closed.")
+        comparisons["blocked"] = blocked
+    return comparisons
+
+
 def map_data(
     elevation_path: Path,
     replay_path: Path,
@@ -179,6 +208,7 @@ def map_data(
     route_nodes: tuple[int, int] | None = None,
     *,
     area: StudyArea = DEFAULT_STUDY_AREA,
+    blocked_path: Path | None = None,
 ) -> dict:
     elevations, study_transform = load_study_elevations(elevation_path, area)
     baseline = read_replay(replay_path, elevations.shape, study_transform, area=area)
@@ -203,10 +233,11 @@ def map_data(
         "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in zip(latitudes, longitudes)],
         "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
     }
-    if comparison_path:
-        comparison = read_replay(comparison_path, elevations.shape, study_transform, area=area)
-        validate_replay_comparison(baseline, comparison)
-        data["comparison"] = {
+    comparisons = read_drainage_comparisons(
+        baseline, comparison_path, blocked_path, elevations.shape, study_transform, area=area,
+    )
+    for scenario, comparison in comparisons.items():
+        data["comparison" if scenario == "network" else "blocked_comparison"] = {
             key: comparison[key] for key in ("inlets", "pipes", "drainage_kind", "frames")
         }
     if roads_path:
@@ -221,9 +252,7 @@ def map_data(
             graph = build_road_graph(
                 read_osm(source), crs=STUDY_CRS, grid_transform=study_transform, shape=elevations.shape
             )
-        scenarios = [data["frames"]]
-        if "comparison" in data:
-            scenarios.append(data["comparison"]["frames"])
+        scenarios = [data["frames"], *(value["frames"] for value in comparisons.values())]
         data["routes"] = route_comparison(graph, *route_nodes, scenarios)
     return data
 
@@ -255,6 +284,7 @@ def main() -> None:
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
     parser.add_argument("--replay", type=Path, help="Override the baseline replay for this pilot")
     parser.add_argument("--compare-replay", type=Path, help="Replay GeoTIFF with drainage enabled")
+    parser.add_argument("--blocked-replay", type=Path, help="Same network replay with its outfalls closed")
     parser.add_argument("--roads", type=Path, help="OpenStreetMap map extract in JSON format")
     parser.add_argument("--route", type=int, nargs=2, metavar=("START_NODE", "END_NODE"),
                         help="Compare routes between two OpenStreetMap road node IDs")
@@ -271,12 +301,12 @@ def main() -> None:
     elif args.compare_replay:
         output_kind = "drainage_comparison"
     output_path = args.output or Path(f"outputs/{args.area}_{output_kind}.html")
-    protected = (elevation_path, replay_path, args.compare_replay, args.roads, TEMPLATE, ROUTE_PICKER)
+    protected = (elevation_path, replay_path, args.compare_replay, args.blocked_replay, args.roads, TEMPLATE, ROUTE_PICKER)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:
         data = map_data(elevation_path, replay_path, args.compare_replay, args.roads,
-                        tuple(args.route) if args.route else None, area=area)
+                        tuple(args.route) if args.route else None, area=area, blocked_path=args.blocked_replay)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(render_map_html(data), encoding="utf-8")
     except (OSError, RasterioError, ValueError) as error:

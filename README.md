@@ -222,6 +222,15 @@ Add `--compare-drainage` to either forecast command. For the July example, run:
 
 This creates a folder ending in `_drainage`. Toggle **Use illustrative pipe network** on each map to compare the same rainfall with and without drains. The model can store water in junctions, discharge it through an outfall, and return excess water to the surface. The [Kurla layout](examples/kurla_illustrative_network.json), [Pune layout](examples/pune_illustrative_network.json), and [PCMC layout](examples/pcmc_illustrative_network.json) use assumed locations and capacities. The Pune and PCMC inlet cells were selected from modelled pooling in this example.
 
+Use `--compare-blockage` to add a third scenario:
+
+```sh
+.venv/bin/python nowcast.py --compare-blockage \
+  --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
+```
+
+Open the index in the resulting `_blockage` folder. Under **Drainage scenario**, choose **No drains**, **Open illustrative network**, or **Blocked outfalls**. The blockage sets the pipe outlet capacities to zero from the first interval. Inlets, storage, internal pipe capacities, rain, and terrain stay fixed between the open and blocked networks. Water can still enter and move through pipes, fill their junctions, and return to the surface when storage fills.
+
 ## Use the local routing API
 
 Open all three pilots from a single forecast folder created by `nowcast.py`:
@@ -234,6 +243,8 @@ Open all three pilots from a single forecast folder created by `nowcast.py`:
 Open [the local forecast viewer](http://127.0.0.1:8000/). Select a pilot, use the timeline, and pick two road nodes to compare routes. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where the area is `kurla`, `pune`, or `pcmc`.
 
 Point `--forecast-run` at a `_drainage` folder to screen a trip in both scenarios. The map recalculates the route when you toggle the network. API callers can choose the scenario with `scenario=baseline` or `scenario=network`.
+
+Use a `_blockage` folder to compare all three scenarios in the route viewer. Request `scenario=blocked` to screen a route with the outfalls closed.
 
 ### Open one pilot or a historical replay
 

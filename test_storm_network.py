@@ -30,6 +30,19 @@ class StormNetworkTests(unittest.TestCase):
         self.assertEqual(result.junctions_l, [10, 0])
         self.assertEqual(result.outfall_l, 0)
 
+    def test_blocking_outfalls_keeps_the_network_and_returns_excess_water(self):
+        blocked = self.network.with_blocked_outfalls()
+        self.assertEqual(blocked.junctions, self.network.junctions)
+        self.assertEqual(blocked.pipes, (Pipe(0, 1, 0.5), Pipe(1, None, 0)))
+        first = blocked.step([100, 0], [0, 0], columns=2, step_minutes=1)
+        closed = blocked.step(first.surface_l, first.junctions_l, columns=2, step_minutes=1)
+        opened = self.network.step(first.surface_l, first.junctions_l, columns=2, step_minutes=1)
+        self.assertEqual(closed.outfall_l, 0)
+        self.assertEqual(closed.overflow_l - opened.overflow_l, opened.outfall_l)
+        self.assertEqual(sum(closed.surface_l) + sum(closed.junctions_l), 100)
+        with self.assertRaisesRegex(ValueError, "at least one open outfall"):
+            blocked.with_blocked_outfalls()
+
     def test_grid_accounts_for_surface_storage_junction_storage_and_outfall(self):
         steps = simulate_grid(
             ((0, 0),), (100, 100, 0, 0),

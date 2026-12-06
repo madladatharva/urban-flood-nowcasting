@@ -36,7 +36,7 @@ def latest_forecast(now: datetime, start: datetime) -> tuple[datetime, dict[str,
 
 def write_index(
     folder: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict], *, archive: bool,
-    compare_drainage: bool,
+    compare_drainage: bool, compare_blockage: bool,
 ) -> None:
     end = start + timedelta(hours=HORIZON_HOURS)
     window = f"{start.astimezone(IST):%d %b %Y, %H:%M} to {end.astimezone(IST):%d %b %Y, %H:%M} IST"
@@ -46,7 +46,11 @@ def write_index(
         entries.append(f'<li><a href="{area_id}.html">{escape(area.name)}</a> · {rain:g} mm forecast rain</li>')
     links = "\n".join(entries)
     title = "Archived three-hour flood forecast maps" if archive else "Three-hour flood forecast maps"
-    comparison = "<p>Use each map’s drain toggle to compare the same rain with an illustrative pipe network.</p>"
+    comparison = ""
+    if compare_blockage:
+        comparison = "<p>Use the drainage selector to compare no drains, an open network, and blocked outfalls.</p>"
+    elif compare_drainage:
+        comparison = "<p>Use each map’s drain toggle to compare the same rain with an illustrative pipe network.</p>"
     (folder / "index.html").write_text(
         f"""<!doctype html>
 <html lang="en">
@@ -67,7 +71,7 @@ def write_index(
     <ul>
       {links}
     </ul>
-    {comparison if compare_drainage else ""}
+    {comparison}
     <p>Each map covers a 900 m square and shows simulated surface water from forecast rain.</p>
   </main>
 </body>
@@ -79,13 +83,16 @@ def write_index(
 
 def build_maps(
     output: Path, forecast_dir: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict],
-    *, archive: bool = False, compare_drainage: bool = False,
+    *, archive: bool = False, compare_drainage: bool = False, compare_blockage: bool = False,
 ) -> Path:
+    compare_drainage = compare_drainage or compare_blockage
     expected = ["index.html"]
     for area_id in STUDY_AREAS:
         expected.extend((f"{area_id}.tif", f"{area_id}.html"))
         if compare_drainage:
             expected.append(f"{area_id}_network.tif")
+        if compare_blockage:
+            expected.append(f"{area_id}_blocked.tif")
 
     if all((output / name).is_file() for name in expected):
         return output / "index.html"
@@ -112,12 +119,20 @@ def build_maps(
                     check=True, stdout=subprocess.DEVNULL,
                 )
                 compare_args = ["--compare-replay", str(network_depth)]
+                if compare_blockage:
+                    blocked_depth = staging / f"{area_id}_blocked.tif"
+                    subprocess.run(
+                        [*terrain, "--network", str(network), "--block-outfalls", "--output", str(blocked_depth)],
+                        check=True, stdout=subprocess.DEVNULL,
+                    )
+                    compare_args.extend(("--blocked-replay", str(blocked_depth)))
             subprocess.run(
                 [sys.executable, "-B", "replay_map.py", "--area", area_id, "--replay", str(depth), *compare_args,
                  "--output", str(staging / f"{area_id}.html"), *road_args],
                 check=True, stdout=subprocess.DEVNULL,
             )
-        write_index(staging, cycle, start, forecasts, archive=archive, compare_drainage=compare_drainage)
+        write_index(staging, cycle, start, forecasts, archive=archive,
+                    compare_drainage=compare_drainage, compare_blockage=compare_blockage)
         try:
             staging.rename(output)
         except OSError as error:
@@ -131,6 +146,7 @@ def main() -> None:
     parser.add_argument("--cycle-utc", type=utc_hour, help="Model run to replay from the NOAA archive")
     parser.add_argument("--start-utc", type=utc_hour, help="First hour of the archive forecast window")
     parser.add_argument("--compare-drainage", action="store_true", help="Add an illustrative pipe-network scenario")
+    parser.add_argument("--compare-blockage", action="store_true", help="Compare no drains, open drains, and blocked outfalls")
     args = parser.parse_args()
     archive = args.cycle_utc is not None
     if archive != (args.start_utc is not None):
@@ -150,10 +166,13 @@ def main() -> None:
             cycle, downloads, forecasts = latest_forecast(now, start)
         forecast_dir = save_forecasts(cycle, start, downloads, forecasts, archive=archive)
         name = run_name(cycle, start)
-        if args.compare_drainage:
+        if args.compare_blockage:
+            name += "_blockage"
+        elif args.compare_drainage:
             name += "_drainage"
         index = build_maps(
             output / name, forecast_dir, cycle, start, forecasts, archive=archive, compare_drainage=args.compare_drainage,
+            compare_blockage=args.compare_blockage,
         )
     except subprocess.CalledProcessError as error:
         parser.error(f"{error.cmd[2]} could not build the map for {error.cmd[4]}.")

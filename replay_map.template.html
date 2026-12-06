@@ -30,7 +30,7 @@
     figure { margin: 0; }
     .map { position: relative; border: 1px solid var(--line); background: var(--white); }
     canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
-    canvas:focus-visible, button:focus-visible, input:focus-visible, a:focus-visible {
+    canvas:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
       outline: 3px solid var(--action);
       outline-offset: 3px;
     }
@@ -58,6 +58,7 @@
     .range-ends { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); }
     .scenario { margin-top: 12px; font-size: .86rem; font-weight: 650; }
     .scenario input { margin: 0 6px 0 0; accent-color: var(--action); }
+    .scenario select { display: block; width: 100%; margin-top: 4px; padding: 5px; font: inherit; }
     .scenario .note { margin-top: 3px; font-size: .79rem; font-weight: 400; }
     dl { margin: 0; font-size: .86rem; }
     dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 4px; }
@@ -126,6 +127,14 @@
           <div class="scenario" id="scenario-control" hidden>
             <label><input id="with-inlets" type="checkbox"><span id="scenario-choice">Use illustrative inlets</span></label>
             <p class="note">Switches scenarios at the selected time.</p>
+          </div>
+          <div class="scenario" id="blockage-control" hidden>
+            <label for="drainage-scenario">Drainage scenario</label>
+            <select id="drainage-scenario">
+              <option value="baseline">No drains</option>
+              <option value="network">Open illustrative network</option>
+              <option value="blocked">Blocked outfalls</option>
+            </select>
           </div>
           <div class="scenario" id="road-control" hidden>
             <label><input id="show-roads" type="checkbox" checked>Show OpenStreetMap roads</label>
@@ -211,6 +220,8 @@
     const slider = id("timeline");
     const play = id("play");
     const withInlets = id("with-inlets");
+    const drainageScenario = id("drainage-scenario");
+    const scenarios = {baseline: data, network: data.comparison, blocked: data.blocked_comparison};
     const showRoads = id("show-roads");
     const showRoutes = id("show-routes");
     const picker = data.live_routes ? createRoutePicker(draw) : null;
@@ -275,7 +286,10 @@
       id("downstream-source").hidden = false;
       id("downstream-row").hidden = false;
     }
-    if (data.comparison) {
+    if (data.blocked_comparison) {
+      id("blockage-control").hidden = false;
+      id("scenario-note").textContent = "All runs use the same rain and terrain. The blockage closes the illustrative outfalls. The depths need local validation.";
+    } else if (data.comparison) {
       id("scenario-control").hidden = false;
       if (data.comparison.drainage_kind === "network") {
         id("scenario-choice").textContent = "Use illustrative pipe network";
@@ -432,9 +446,9 @@
       labelEndpoint(shortest.points.at(-1), "B");
     }
 
-    function drawLiveRoutes(frame, comparing) {
+    function drawLiveRoutes(frame, scenario) {
       const state = picker.state;
-      picker.refresh(frame.time, comparing ? "network" : "baseline");
+      picker.refresh(frame.time, scenario);
       for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
         id(buttonId).disabled = !state.ready;
         id(buttonId).setAttribute("aria-pressed", state.picking === endpoint);
@@ -465,8 +479,11 @@
 
     function draw() {
       const frameIndex = Number(slider.value);
-      const comparing = Boolean(data.comparison && withInlets.checked);
-      const scenario = comparing ? data.comparison : data;
+      const scenarioName = data.blocked_comparison
+        ? drainageScenario.value
+        : (data.comparison && withInlets.checked ? "network" : "baseline");
+      const comparing = scenarioName !== "baseline";
+      const scenario = scenarios[scenarioName];
       const network = scenario.drainage_kind === "network";
       const frame = scenario.frames[frameIndex];
       const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
@@ -528,9 +545,9 @@
       context.lineWidth = 2;
       context.strokeRect(x + 3, y + 3, width - 6, height - 6);
 
-      if (picker) drawLiveRoutes(frame, comparing);
+      if (picker) drawLiveRoutes(frame, scenarioName);
       else if (data.routes) {
-        const route = data.routes.scenarios[Number(comparing)][frameIndex];
+        const route = data.routes.scenarios[Object.keys(scenarios).indexOf(scenarioName)][frameIndex];
         drawRoutePair(data.routes.shortest, route, data.routes.shortest_unassessed);
       }
 
@@ -588,6 +605,7 @@
       draw();
     });
     withInlets.addEventListener("change", draw);
+    drainageScenario.addEventListener("change", draw);
     showRoads.addEventListener("change", draw);
     showRoutes.addEventListener("change", draw);
     if (picker) {
