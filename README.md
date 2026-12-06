@@ -266,6 +266,31 @@ Add `--viewer` to the server command and open [the map on localhost](http://127.
 
 For the Pune and PCMC replays, start the server with `.venv/bin/python route_server.py --area pune --viewer` or `.venv/bin/python route_server.py --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
 
+## Check the forecast rainfall against satellite estimates
+
+Generate the 25 July GFS forecast above and use the Pune and PCMC IMERG files from the historical replay setup:
+
+```sh
+.venv/bin/python evaluate_rainfall.py \
+  --forecast-dir data/gfs/archive/20240724T18Z_20240724T22Z \
+  --imerg pune data/pune_imerg_2024-07-25.csv \
+  --imerg pcmc data/pcmc_imerg_2024-07-25.csv \
+  > outputs/rainfall_comparison_2024-07-25.json
+```
+
+For Kurla, use the IMERG file from the 8 July Mumbai replay. This forecast window covers 02:30–05:30 IST:
+
+```sh
+.venv/bin/python nowcast.py --cycle-utc 2024-07-07T12:00:00Z \
+  --start-utc 2024-07-07T21:00:00Z
+.venv/bin/python evaluate_rainfall.py \
+  --forecast-dir data/gfs/archive/20240707T12Z_20240707T21Z \
+  --imerg kurla data/kurla_imerg_2024-07-08.csv \
+  > outputs/rainfall_comparison_2024-07-08.json
+```
+
+The report pairs the forecast and satellite rain by interval start. It multiplies each IMERG rate in mm/hour by 0.5 hours to get millimetres of rain. A negative total difference means the forecast gives less rain than IMERG. The mean absolute interval error averages the size of the six differences. The GFS adapter divides hourly rain evenly between half-hours, so the interval differences include that approximation. The 0.25° GFS and 0.1° IMERG cells cover different areas, and IMERG is an estimate. Use street-level observations to check flood depths separately. [NASA IMERG](https://gpm.nasa.gov/data/imerg) · [NOAA ERDDAP](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html)
+
 ## Check a replay against flood observations
 
 ```sh

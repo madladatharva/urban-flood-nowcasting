@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 import json
 
+from evaluate_rainfall import evaluate_pilot
 from gfs_forecast import accumulation_ranges, pilot_forecast
 from rainfall import read_imerg_replay, read_rain_forecast
 
@@ -127,6 +128,38 @@ class RainfallReplayTests(unittest.TestCase):
         other_cell = self.rows[-1].replace("72.85", "72.95")
         with self.assertRaisesRegex(ValueError, "same grid cell"):
             read_imerg_replay(imerg_csv([*self.rows[:-1], other_cell]), START)
+
+
+class RainfallEvaluationTests(unittest.TestCase):
+    def setUp(self):
+        self.times = [START + timedelta(minutes=30 * index) for index in range(6)]
+        self.forecast = {
+            "area": "kurla",
+            "source": "Illustrative scenario",
+            "issued_at_utc": (START - timedelta(hours=1)).isoformat(),
+            "intervals": [
+                {"start_utc": time.isoformat(), "rain_mm": amount}
+                for time, amount in zip(self.times, (0, 2, 1, 6, 0, 4), strict=True)
+            ],
+        }
+
+    def evaluate(self, times, coordinates="19.05,72.85"):
+        rows = [f"{time:%Y-%m-%dT%H:%M:%SZ},{coordinates},{2 * (index + 1)}" for index, time in enumerate(times)]
+        return evaluate_pilot("kurla", StringIO(json.dumps(self.forecast)), imerg_csv(rows))
+
+    def test_uses_matched_intervals_and_reports_signed_difference_and_mean_absolute_error(self):
+        result = self.evaluate(self.times)
+        self.assertEqual(result["forecast_total_mm"], 13)
+        self.assertEqual(result["imerg_total_mm"], 21)
+        self.assertEqual(result["total_difference_mm"], -8)
+        self.assertEqual(result["mean_absolute_interval_error_mm"], 2)
+        self.assertEqual([row["difference_mm"] for row in result["intervals"]], [-1, 0, -2, 2, -5, -2])
+
+    def test_rejects_a_cell_from_another_pilot_or_a_shifted_first_interval(self):
+        with self.assertRaisesRegex(ValueError, "does not cover"):
+            self.evaluate(self.times, "18.55,73.85")
+        with self.assertRaisesRegex(ValueError, "Missing rainfall sample"):
+            self.evaluate([time + timedelta(minutes=30) for time in self.times])
 
 
 if __name__ == "__main__":

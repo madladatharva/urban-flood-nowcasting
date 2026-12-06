@@ -9,6 +9,7 @@ from typing import TextIO
 
 STEP_MINUTES = 30
 REPLAY_STEPS = 6
+IMERG_CELL_DEGREES = 0.1
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,9 @@ def read_rain_forecast(source: TextIO, area_id: str) -> RainForecast:
     return RainForecast(label.strip(), issued, times[0], tuple(amounts), initialized)
 
 
-def read_imerg_replay(source: TextIO, start: datetime) -> RainReplay:
+def read_imerg_replay(
+    source: TextIO, start: datetime, *, area_centre: tuple[float, float] | None = None,
+) -> RainReplay:
     """Use six contiguous intervals, each labelled by its start time."""
     if start.utcoffset() is None:
         raise ValueError("The replay start must include a time zone, such as Z for UTC.")
@@ -121,4 +124,9 @@ def read_imerg_replay(source: TextIO, start: datetime) -> RainReplay:
     latitude, longitude, _ = samples[expected[0]]
     if any((lat, lon) != (latitude, longitude) for lat, lon, _ in samples.values()):
         raise ValueError("All rainfall samples must come from the same grid cell.")
+    if area_centre is not None:
+        centre_longitude, centre_latitude = area_centre
+        half_cell = IMERG_CELL_DEGREES / 2
+        if abs(latitude - centre_latitude) > half_cell or abs(longitude - centre_longitude) > half_cell:
+            raise ValueError("The selected IMERG cell does not cover the centre of the pilot.")
     return RainReplay(start_utc, latitude, longitude, tuple(samples[time][2] for time in expected))

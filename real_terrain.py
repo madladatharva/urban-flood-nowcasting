@@ -141,10 +141,7 @@ def main() -> None:
         if args.rainfall:
             start = datetime.fromisoformat(args.start_utc or area.replay_start_utc)
             with args.rainfall.open(newline="", encoding="utf-8") as source:
-                replay = read_imerg_replay(source, start)
-            longitude, latitude = area.centre
-            if abs(replay.latitude - latitude) > 0.05 or abs(replay.longitude - longitude) > 0.05:
-                raise ValueError(f"The selected IMERG cell does not cover the centre of {area.name}.")
+                replay = read_imerg_replay(source, start, area_centre=area.centre)
         elif args.forecast:
             with args.forecast.open(encoding="utf-8") as source:
                 forecast = read_rain_forecast(source, args.area)
