@@ -2,7 +2,7 @@
 
 from argparse import ArgumentParser
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -13,8 +13,9 @@ from rasterio.errors import RasterioError
 from rasterio.transform import xy
 from rasterio.warp import transform
 
+from rainfall import STEP_MINUTES
 from real_terrain import (
-    CELLS_PER_SIDE, DEFAULT_AREA, DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS,
+    CELL_SIZE_M, CELLS_PER_SIDE, DEFAULT_AREA, DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS,
     StudyArea, add_area_argument, study_grid_transform,
 )
 from replay_map import map_data, read_drainage_comparisons, read_replay, render_map_html
@@ -63,10 +64,33 @@ class RouteReplay:
     forecast_issued_at_utc: str | None = None
     rainfall_source: str | None = None
     model_initialized_at_utc: str | None = None
+    window_start_utc: datetime | None = None
 
     @property
     def notice(self) -> str:
         return FORECAST_NOTICE if self.forecast_issued_at_utc else MODEL_NOTICE
+
+    def window_status(self, now: datetime) -> dict:
+        frames = self.scenarios["baseline"]
+        start = self.window_start_utc or next(iter(frames)) - timedelta(minutes=STEP_MINUTES)
+        end = next(reversed(frames))
+        state = "historical_replay"
+        if self.forecast_issued_at_utc:
+            if now >= end:
+                state = "archived"
+            elif now < start:
+                state = "upcoming"
+            else:
+                state = "in_window"
+        return {
+            "state": state,
+            "checked_at_utc": utc_stamp(now),
+            "start_utc": utc_stamp(start),
+            "end_utc": utc_stamp(end),
+            "forecast_issued_at_utc": self.forecast_issued_at_utc,
+            "rainfall_source": self.rainfall_source,
+            "street_depth_validation": "pending",
+        }
 
     def metadata(self) -> dict:
         metadata = {
@@ -76,6 +100,7 @@ class RouteReplay:
             "threshold_cm": FLAG_THRESHOLD_CM,
             "notice": self.notice,
             "road_attribution": ROAD_ATTRIBUTION,
+            "window": self.window_status(datetime.now(UTC)),
         }
         if self.upstream_inflow_source:
             metadata["upstream_inflow_source"] = self.upstream_inflow_source
@@ -148,6 +173,7 @@ class RouteReplay:
             "same_path": shortest == screened.alternative,
             "notice": self.notice,
             "road_attribution": ROAD_ATTRIBUTION,
+            "window": self.window_status(datetime.now(UTC)),
         }
 
     def describe_route(self, route: Route) -> dict:
@@ -191,6 +217,7 @@ def load_route_replay(
         forecast_issued_at_utc=initial["forecast_issued_at_utc"],
         rainfall_source=initial["rainfall_source"],
         model_initialized_at_utc=initial["model_initialized_at_utc"],
+        window_start_utc=datetime.fromisoformat(initial["start"]),
         graph=graph,
         coordinates={
             node: (round(lon, 6), round(lat, 6))
@@ -223,11 +250,29 @@ def handle_get(replay: RouteReplay, target: str, *, api_prefix: str = "/api/v1")
         return error.status, {"error": error.status.phrase, "message": str(error)}
 
 
+def pilot_data_status(replays: dict[str, RouteReplay], now: datetime) -> dict:
+    pilots = {}
+    for area_id, city in CITY_LABELS.items():
+        pilot_path = f"/pilots/{area_id}"
+        replay = replays.get(pilot_path)
+        if replay is not None:
+            pilots[area_id] = {
+                "city": city,
+                "study_area": replay.study_area,
+                "coverage_side_m": CELLS_PER_SIDE * CELL_SIZE_M,
+                **replay.window_status(now),
+            }
+    return {"checked_at_utc": utc_stamp(now), "pilots": pilots}
+
+
 def serve_response(
     replays: dict[str, RouteReplay], pages: dict[str, bytes], target: str,
 ) -> tuple[HTTPStatus, bytes, str]:
     if target in pages:
         return HTTPStatus.OK, pages[target], "text/html"
+    if target == "/api/v1/status" and "" not in replays:
+        data = pilot_data_status(replays, datetime.now(UTC))
+        return HTTPStatus.OK, json.dumps(data, allow_nan=False).encode("utf-8"), "application/json"
     prefix = "" if "" in replays else target.partition("?")[0].partition("/api/v1/")[0]
     replay = replays.get(prefix)
     if replay is None:
@@ -271,6 +316,8 @@ def render_route_viewer(
     data["live_routes"] = True
     data["route_api"] = f"/pilots/{area_id}/api/v1/" if pilot_links else "/api/v1/"
     data["auto_demo_route"] = pilot_links is None
+    if pilot_links:
+        data["status_url"] = "/api/v1/status"
     demo_route = DEMO_ROUTES.get(area_id)
     if demo_route and all(node in replay.graph.positions for node in demo_route):
         data["route_example"] = demo_route

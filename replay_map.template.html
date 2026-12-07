@@ -123,8 +123,16 @@
               <li><span class="road-line alternative"></span>Screened route</li>
             </ul>
           </div>
-          <p class="route-notice">Routes are screened against modelled depths. Check local road conditions before travel.</p>
+          <p class="route-notice" id="route-notice">Routes use modelled depths. Check local road conditions before travel.</p>
         </section>
+        <details class="model-details" id="forecast-status" hidden>
+          <summary>Forecast data status</summary>
+          <div class="details-body">
+            <p class="note" id="forecast-status-message" role="status"></p>
+            <ul id="pilot-status-list" class="pilot-status-list" aria-label="Loaded pilot forecasts"></ul>
+            <button id="refresh-forecast-status" class="text-button" type="button">Refresh status</button>
+          </div>
+        </details>
         <details class="model-details">
           <summary>Model details</summary>
           <div class="details-body">
@@ -284,9 +292,21 @@
         id("model-cycle").textContent = "Model initialized " + calendar.format(new Date(cycle)) + " at " + time(cycle) + " IST";
         id("model-cycle").hidden = false;
       }
-      if (new Date(data.frames[lastFrame].time) < new Date()) {
-        id("run-type").textContent = "Archived forecast scenario";
+      const forecastEnd = Date.parse(data.frames[lastFrame].time);
+      const forecastStart = Date.parse(data.start);
+      function updateForecastLabel() {
+        const now = Date.now();
+        if (now >= forecastEnd) {
+          id("run-type").textContent = "Archived forecast scenario";
+          id("route-notice").textContent = "These routes show the selected archived forecast time.";
+          return;
+        }
+        const upcoming = now < forecastStart;
+        id("run-type").textContent = upcoming ? "Upcoming forecast scenario" : "Forecast window in progress";
+        const transition = upcoming ? forecastStart : forecastEnd;
+        window.setTimeout(updateForecastLabel, Math.min(transition - now, 2147483647));
       }
+      updateForecastLabel();
       id("timeline-title").textContent = "Forecast time";
       id("rain-label").textContent = "Forecast rainfall";
       id("satellite-source").hidden = true;
@@ -310,6 +330,59 @@
       id("route-shortcut").hidden = false;
       id("route-picker").hidden = false;
       map.setAttribute("aria-label", "Depth map. Use arrow keys to inspect a spot and Enter to pick a road point.");
+    }
+
+    if (data.status_url) {
+      const statusPanel = id("forecast-status");
+      const statusMessage = id("forecast-status-message");
+      const pilotList = id("pilot-status-list");
+      const refreshStatus = id("refresh-forecast-status");
+      const labels = {archived: "Window ended", upcoming: "Window ahead", in_window: "Window in progress"};
+      const localDateTime = timestamp => calendar.format(new Date(timestamp)) + " at " + time(timestamp) + " IST";
+      async function loadStatus() {
+        if (refreshStatus.disabled) return;
+        refreshStatus.disabled = true;
+        statusMessage.textContent = "Checking loaded forecasts…";
+        pilotList.replaceChildren();
+        try {
+          const response = await fetch(data.status_url);
+          if (!response.ok) throw new Error("Forecast status unavailable");
+          const report = await response.json();
+          statusMessage.textContent = "Checked " + localDateTime(report.checked_at_utc);
+          for (const [area, pilot] of Object.entries(report.pilots)) {
+            const item = document.createElement("li");
+            const link = document.createElement("a");
+            link.href = "/pilots/" + encodeURIComponent(area) + "/";
+            link.textContent = pilot.study_area;
+            const state = document.createElement("strong");
+            state.textContent = labels[pilot.state] || "Historical replay";
+            const window = document.createElement("p");
+            window.textContent = localDateTime(pilot.start_utc) + " to " + localDateTime(pilot.end_utc);
+            const source = document.createElement("p");
+            source.textContent = (pilot.rainfall_source || "Rainfall source pending").split(". ", 1)[0];
+            const coverage = document.createElement("p");
+            coverage.textContent = pilot.coverage_side_m + " × " + pilot.coverage_side_m
+              + " m pilot area. Street-depth validation " + pilot.street_depth_validation + ".";
+            const issued = document.createElement("p");
+            if (pilot.forecast_issued_at_utc) {
+              issued.textContent = "Rainfall available " + localDateTime(pilot.forecast_issued_at_utc);
+            }
+            item.append(link, state, window, source);
+            if (issued.textContent) item.append(issued);
+            item.append(coverage);
+            pilotList.append(item);
+          }
+        } catch {
+          statusMessage.textContent = "Forecast data status is unavailable. Try refreshing status.";
+        } finally {
+          refreshStatus.disabled = false;
+        }
+      }
+      statusPanel.hidden = false;
+      statusPanel.addEventListener("toggle", () => {
+        if (statusPanel.open) loadStatus();
+      });
+      refreshStatus.addEventListener("click", loadStatus);
     }
 
     function canvasScale() {

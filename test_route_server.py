@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 from real_terrain import DEFAULT_STUDY_AREA
 from replay_map import read_drainage_comparisons
-from route_server import RouteReplay, handle_get, load_forecast_site, serve_response
+from route_server import RouteReplay, handle_get, load_forecast_site, pilot_data_status, serve_response
 from routing import Edge, RoadGraph
 
 
@@ -38,6 +38,7 @@ class RouteAPITests(unittest.TestCase):
         self.assertEqual(body["valid_time_utc"], "2024-07-07T23:30:00Z")
         self.assertEqual(body["scenario"], "baseline")
         self.assertTrue(body["shortest"]["intersects_flagged_cells"])
+        self.assertEqual(body["window"]["state"], "historical_replay")
         self.assertEqual(body["shortest"]["distance_m"], 60)
         self.assertEqual(body["alternative"]["distance_m"], 80)
         self.assertEqual(body["alternative"]["geometry"]["coordinates"],
@@ -116,6 +117,33 @@ class RouteAPITests(unittest.TestCase):
         self.assertIn(b'<a href="/pilots/pcmc/">PCMC</a>', home)
         self.assertIn(b'"route_api":"/pilots/kurla/api/v1/"', home)
         self.assertIn(b'"route_api":"/pilots/pcmc/api/v1/"', pages["/pilots/pcmc/"])
+        self.assertIn(b'"status_url":"/api/v1/status"', home)
+
+    def test_forecast_window_expires_at_end_and_does_not_imply_validation(self):
+        end = next(iter(self.replay.scenarios["baseline"]))
+        start = end - timedelta(minutes=30)
+        forecast = replace(
+            self.replay, forecast_issued_at_utc="2024-07-07T22:00:00Z",
+            rainfall_source="Illustrative forecast input", window_start_utc=start,
+        )
+        for now, state in (
+            (start - timedelta(seconds=1), "upcoming"),
+            (start, "in_window"),
+            (end - timedelta(seconds=1), "in_window"),
+            (end, "archived"),
+        ):
+            with self.subTest(state=state):
+                window = forecast.window_status(now)
+                self.assertEqual(window["state"], state)
+                self.assertEqual(window["street_depth_validation"], "pending")
+                self.assertEqual(window["forecast_issued_at_utc"], "2024-07-07T22:00:00Z")
+        report = pilot_data_status({"/pilots/kurla": forecast}, end)
+        self.assertEqual(report["pilots"]["kurla"]["coverage_side_m"], 900)
+        self.assertEqual(report["pilots"]["kurla"]["end_utc"], "2024-07-07T23:30:00Z")
+        self.assertEqual(report["pilots"]["kurla"]["rainfall_source"], "Illustrative forecast input")
+        status, body, _ = serve_response({"/pilots/kurla": forecast}, {}, "/api/v1/status")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("kurla", json.loads(body)["pilots"])
 
     def test_forecast_site_rejects_an_incomplete_drainage_comparison(self):
         with TemporaryDirectory() as scratch:

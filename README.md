@@ -256,6 +256,8 @@ The viewer opens on the Kurla map. Choose **Mumbai**, **Pune**, or **PCMC** and 
 
 For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where `<area>` is `kurla`, `pune`, or `pcmc`.
 
+Open **Forecast data status** to see the loaded rainfall source, availability time, forecast window, coverage, and street-depth validation status in each pilot. A window is marked **ended** as soon as its final time passes. The grouped API exposes this at `GET /api/v1/status`, and route responses include the selected run's window status. The panel describes the loaded run. Load a fresh run to update the rainfall and depth layers.
+
 Point `--forecast-run` at a `_drainage` folder to screen a trip in both scenarios. The map recalculates the route when you toggle the network. API callers can choose the scenario with `scenario=baseline` or `scenario=network`.
 
 Use a `_blockage` folder to compare all three scenarios in the route viewer. Request `scenario=blocked` to screen a route with the outfalls closed.
