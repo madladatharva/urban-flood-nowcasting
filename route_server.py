@@ -3,7 +3,6 @@
 from argparse import ArgumentParser
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -40,6 +39,7 @@ DEMO_ROUTES = {
     "pune": (11302222627, 2558563133),
     "pcmc": (2517121539, 10979982870),
 }
+CITY_LABELS = {"kurla": "Mumbai", "pune": "Pune", "pcmc": "PCMC"}
 
 
 class RequestError(Exception):
@@ -265,6 +265,8 @@ def render_route_viewer(
     area = STUDY_AREAS[area_id]
     data = map_data(elevation or area.elevation_path, depths, network, roads, area=area, blocked_path=blocked)
     data["live_routes"] = True
+    data["route_api"] = f"/pilots/{area_id}/api/v1/" if pilot_links else "/api/v1/"
+    data["auto_demo_route"] = pilot_links is None
     demo_route = DEMO_ROUTES.get(area_id)
     if demo_route and all(node in replay.graph.positions for node in demo_route):
         data["route_example"] = demo_route
@@ -272,7 +274,7 @@ def render_route_viewer(
 
 
 def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, bytes]]:
-    pilot_links = {f"/pilots/{area_id}/": area.name for area_id, area in STUDY_AREAS.items()}
+    pilot_links = {f"/pilots/{area_id}/": CITY_LABELS[area_id] for area_id in STUDY_AREAS}
     networks = {area_id: folder / f"{area_id}_network.tif" for area_id in STUDY_AREAS}
     present = {area_id for area_id, path in networks.items() if path.is_file()}
     if present and present != STUDY_AREAS.keys():
@@ -301,28 +303,7 @@ def load_forecast_site(folder: Path) -> tuple[dict[str, RouteReplay], dict[str, 
         pages[prefix + "/"] = render_route_viewer(
             area_id, replay, roads, depths, network, pilot_links=pilot_links, blocked=blocked,
         )
-    links = "\n".join(f'<li><a href="{path}">{escape(name)}</a></li>' for path, name in pilot_links.items())
-    pages["/"] = f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Flood forecast route viewer</title>
-  <style>
-    body {{ max-width: 42rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }}
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Flood forecast route viewer</h1>
-    <p>Choose a pilot to compare routes at a forecast time.</p>
-    <ul>
-      {links}
-    </ul>
-  </main>
-</body>
-</html>
-""".encode("utf-8")
+    pages["/"] = pages[f"/pilots/{DEFAULT_AREA}/"]
     return replays, pages
 
 

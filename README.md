@@ -252,7 +252,9 @@ Open all three pilots from a single forecast folder created by `nowcast.py`:
   --forecast-run outputs/nowcasts/archive/20240724T18Z_20240724T22Z
 ```
 
-Open [the local forecast viewer](http://127.0.0.1:8000/). Select a pilot, use the timeline, and pick two road nodes to compare routes. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where the area is `kurla`, `pune`, or `pcmc`.
+The viewer opens on the Kurla map. Choose **Mumbai**, **Pune**, or **PCMC**, move the timeline, and pick two road points to compare routes. **Try an example trip** loads a route within the selected pilot. Open **Model details** for the rainfall input, drainage scenarios and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
+
+For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where `<area>` is `kurla`, `pune`, or `pcmc`.
 
 Point `--forecast-run` at a `_drainage` folder to screen a trip in both scenarios. The map recalculates the route when you toggle the network. API callers can choose the scenario with `scenario=baseline` or `scenario=network`.
 

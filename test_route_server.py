@@ -95,6 +95,19 @@ class RouteAPITests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "same forecast times"):
                     load_forecast_site(Path("outputs/forecast"))
 
+    def test_forecast_home_opens_mumbai_and_keeps_route_requests_scoped(self):
+        forecast = replace(self.replay, forecast_issued_at_utc="2024-07-07T22:00:00Z")
+        with patch("route_server.load_route_replay", return_value=forecast):
+            with patch("route_server.map_data", side_effect=lambda *args, area, **kwargs: {"study_area": area.name}):
+                _, pages = load_forecast_site(Path("outputs/forecast"))
+        home = pages["/"]
+        self.assertIs(home, pages["/pilots/kurla/"])
+        self.assertIn(b'<a href="/pilots/kurla/" aria-current="page">Mumbai</a>', home)
+        self.assertIn(b'<a href="/pilots/pune/">Pune</a>', home)
+        self.assertIn(b'<a href="/pilots/pcmc/">PCMC</a>', home)
+        self.assertIn(b'"route_api":"/pilots/kurla/api/v1/"', home)
+        self.assertIn(b'"route_api":"/pilots/pcmc/api/v1/"', pages["/pilots/pcmc/"])
+
     def test_forecast_site_rejects_an_incomplete_drainage_comparison(self):
         with TemporaryDirectory() as scratch:
             forecast = Path(scratch)

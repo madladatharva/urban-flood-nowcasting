@@ -22,6 +22,7 @@ from routing import build_road_graph, route_comparison
 from validate_replay import evaluate_replay, read_observations
 
 TEMPLATE = Path(__file__).with_name("replay_map.template.html")
+STYLE = Path(__file__).with_name("replay_map.css")
 ROUTE_PICKER = Path(__file__).with_name("replay_route_picker.js")
 
 
@@ -275,17 +276,20 @@ def render_map_html(
     data: dict, *, pilot_links: dict[str, str] | None = None, current_pilot: str | None = None,
 ) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
+    template = template.replace("__REPLAY_STYLE__", STYLE.read_text(encoding="utf-8"), 1)
     forecast = bool(data.get("forecast_issued_at_utc"))
     template = template.replace("__RUN_TITLE__", "flood forecast scenario" if forecast else "flood replay")
     template = template.replace("__RUN_LABEL__", "Forecast scenario" if forecast else "Historical replay")
     template = template.replace("__STUDY_AREA__", escape(data["study_area"]))
+    heading = data["study_area"].partition(",")[0] if pilot_links else data["study_area"]
+    template = template.replace("__PILOT_HEADING__", escape(heading), 1)
     nav = ""
     if pilot_links:
         links = []
         for path, name in pilot_links.items():
             current = ' aria-current="page"' if path == current_pilot else ""
             links.append(f'<a href="{escape(path, quote=True)}"{current}>{escape(name)}</a>')
-        nav = '<nav aria-label="Study areas">' + " ".join(links) + "</nav>"
+        nav = '<nav aria-label="Choose a city">' + " ".join(links) + "</nav>"
     template = template.replace("__PILOT_NAV__", nav, 1)
     script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
@@ -317,7 +321,7 @@ def main() -> None:
         output_kind = "drainage_comparison"
     output_path = args.output or Path(f"outputs/{args.area}_{output_kind}.html")
     protected = (elevation_path, replay_path, args.compare_replay, args.blocked_replay, args.roads,
-                 args.observations, TEMPLATE, ROUTE_PICKER)
+                 args.observations, TEMPLATE, STYLE, ROUTE_PICKER)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:

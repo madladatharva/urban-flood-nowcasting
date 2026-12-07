@@ -1,50 +1,55 @@
-function createRoutePicker(redraw) {
+function createRoutePicker(redraw, apiBase) {
   const state = {
     nodes: new Map(),
     ready: false,
     start: null,
     end: null,
     picking: null,
-    guidance: "Loading mapped road nodes…",
-    status: "Choose A and B to compare routes.",
+    guidance: "Loading mapped roads…",
+    status: "",
     result: null,
   };
   let request = null;
   let requestKey = null;
 
   function guidanceFor(endpoint) {
-    return "Select a road node for " + (endpoint === "start" ? "A." : "B.");
+    return "Select a road point on the map for the " + (endpoint === "start" ? "start." : "destination.");
   }
 
   async function load(example) {
     try {
-      const response = await fetch("api/v1/nodes");
+      const response = await fetch(apiBase + "nodes");
       if (!response.ok) throw new Error("Road nodes unavailable.");
       const body = await response.json();
       state.nodes = new Map(body.nodes.map(node => [node.id, node]));
       state.ready = state.nodes.size > 0;
-      state.guidance = state.ready ? "Pick a new start or end on the map." : "No eligible road nodes were loaded.";
-      if (example && example.every(node => state.nodes.has(node))) {
-        [state.start, state.end] = example;
-      }
+      state.guidance = state.ready ? "Pick a start, then select a point on the map." : "No eligible roads are available here.";
     } catch {
       state.guidance = "Road nodes could not be loaded. Reload to try again.";
     }
+    useExample(example);
     redraw();
+  }
+
+  function useExample(example) {
+    if (!example?.every(node => state.nodes.has(node))) return;
+    [state.start, state.end] = example;
+    state.picking = null;
+    state.guidance = "Pick a different start or end to change the trip.";
   }
 
   function begin(endpoint) {
     if (!state.ready) return;
     state.picking = state.picking === endpoint ? null : endpoint;
-    state.guidance = state.picking ? guidanceFor(state.picking) : "Pick a start or end on the map.";
+    state.guidance = state.picking ? guidanceFor(state.picking) : "Pick a start or end to select it on the map.";
     redraw();
   }
 
   function clear() {
     state.start = state.end = state.picking = null;
     state.result = null;
-    state.status = "Choose A and B to compare routes.";
-    state.guidance = "Pick a start or end on the map.";
+    state.status = "";
+    state.guidance = "Pick a start, then select a point on the map.";
     if (request) request.abort();
     request = null;
     requestKey = null;
@@ -64,9 +69,9 @@ function createRoutePicker(redraw) {
     }
     const other = state.picking === "start" ? "end" : "start";
     if (nearest === null) {
-      state.guidance = "No road node is close enough. Try a point on a road.";
+      state.guidance = "Try a point closer to a road.";
     } else if (nearest === state[other]) {
-      state.guidance = "Choose a different node for " + (state.picking === "start" ? "A." : "B.");
+      state.guidance = "Choose a different point for the " + (state.picking === "start" ? "start." : "destination.");
     } else {
       state[state.picking] = nearest;
       state.picking = state[other] === null ? other : null;
@@ -93,7 +98,7 @@ function createRoutePicker(redraw) {
     request = active;
     state.result = null;
     state.status = "Calculating routes…";
-    fetch("api/v1/routes?" + key, { signal: active.signal })
+    fetch(apiBase + "routes?" + key, { signal: active.signal })
       .then(async response => {
         const body = await response.json();
         if (request !== active) return;
@@ -117,5 +122,5 @@ function createRoutePicker(redraw) {
       });
   }
 
-  return { state, load, begin, clear, select, refresh };
+  return { state, load, useExample, begin, clear, select, refresh };
 }
