@@ -178,6 +178,18 @@ The example uses assumed rainfall and starts with a dry grid. It exercises the f
 
 To test route screening on the forecast, use `.venv/bin/python route_server.py --area pune --replay outputs/pune_forecast_depth.tif --viewer` after downloading the pilot's roads.
 
+### Use rainfall forecast files from another provider
+
+Place `kurla_forecast.json`, `pune_forecast.json`, and `pcmc_forecast.json` in one local folder. Use the same format as the [single-pilot example](examples/pune_illustrative_forecast.json). All three must cover the same six half-hour intervals. Use the provider's original issue time and put the product, coverage and any conversion assumptions in `source`. Each `rain_mm` is the amount accumulated over one half-hour, representative of that pilot.
+
+```sh
+.venv/bin/python nowcast.py --forecast-dir data/rain_forecasts/example_run
+```
+
+The command reads local files without downloading weather data. It checks each pilot's identity, source, issue time, and time steps before building under `outputs/nowcasts/imported/`. Updated input files produce a separate run folder. Pass the folder containing the printed index to `route_server.py --forecast-run` to open the same three pilots in the route viewer. The drainage comparison options also work with local input files.
+
+For a Doppler-derived run, obtain numerical rainfall forecasts covering the three pilots in this format. The public IMD radar and API pages provide imagery and regional warnings. IMD's Mumbai SWIRLS demonstration link and Radar Data Supply Portal require sign-in. The portal guide describes how to request radar data. Confirm that the requested product contains forecast rainfall amounts, units, coverage and valid times before converting it. [IMD public API reference](https://api.imd.gov.in/public/api_reference.html) · [IMD Mumbai SWIRLS entry](https://nwp.imd.gov.in/fdp_now/menu_1.php) · [IMD radar data request guide](https://radarapi.imd.gov.in/Received_data/dsp_userguide.pdf)
+
 ### Try a numeric weather-model forecast
 
 The NOAA Global Forecast System (GFS) adapter provides a test input while Doppler-radar access is pending. After downloading the elevation tiles above, run this from the repository root:

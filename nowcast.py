@@ -1,9 +1,12 @@
-"""Build three-hour NOAA GFS forecast maps for all three pilots."""
+"""Build three-hour flood forecast maps from NOAA GFS or local rainfall files."""
 
 from argparse import ArgumentParser
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from errno import EEXIST, ENOTEMPTY
+from hashlib import sha256
 from html import escape
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -13,9 +16,16 @@ from zoneinfo import ZoneInfo
 from rasterio.errors import RasterioError
 
 from gfs_forecast import HORIZON_HOURS, ForecastUnavailable, download_forecasts, run_name, save_forecasts, utc_hour
+from rainfall import RainForecast, read_rain_forecast
 from real_terrain import STUDY_AREAS
 
 IST = ZoneInfo("Asia/Kolkata")
+
+
+@dataclass(frozen=True)
+class ForecastInput:
+    rainfall: RainForecast
+    document: bytes
 
 
 def next_window(now: datetime) -> datetime:
@@ -34,18 +44,44 @@ def latest_forecast(now: datetime, start: datetime) -> tuple[datetime, dict[str,
     raise ForecastUnavailable("None of the four latest NOAA GFS cycles serves the full forecast window yet.")
 
 
+def load_forecast_inputs(folder: Path) -> dict[str, ForecastInput]:
+    inputs = {}
+    for area_id in STUDY_AREAS:
+        path = folder / f"{area_id}_forecast.json"
+        document = path.read_bytes()
+        try:
+            rainfall = read_rain_forecast(StringIO(document.decode("utf-8")), area_id)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
+        inputs[area_id] = ForecastInput(rainfall, document)
+    if len({item.rainfall.start_utc for item in inputs.values()}) != 1:
+        raise ValueError("All three pilot forecasts must cover the same three-hour window.")
+    return inputs
+
+
+def imported_run_name(inputs: dict[str, ForecastInput]) -> str:
+    start = next(iter(inputs.values())).rainfall.start_utc
+    payload = b"\0".join(inputs[area_id].document for area_id in STUDY_AREAS)
+    digest = sha256(payload).hexdigest()[:12]
+    return f"{start:%Y%m%dT%H%M%SZ}_{digest}"
+
+
 def write_index(
-    folder: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict], *, archive: bool,
+    folder: Path, inputs: dict[str, ForecastInput], *, cycle: datetime | None, archive: bool,
     compare_drainage: bool, compare_blockage: bool,
 ) -> None:
+    start = next(iter(inputs.values())).rainfall.start_utc
     end = start + timedelta(hours=HORIZON_HOURS)
     window = f"{start.astimezone(IST):%d %b %Y, %H:%M} to {end.astimezone(IST):%d %b %Y, %H:%M} IST"
     entries = []
     for area_id, area in STUDY_AREAS.items():
-        rain = sum(slot["rain_mm"] for slot in forecasts[area_id]["intervals"])
-        entries.append(f'<li><a href="{area_id}.html">{escape(area.name)}</a> · {rain:g} mm forecast rain</li>')
+        rainfall = inputs[area_id].rainfall
+        rain = sum(rainfall.depths_mm)
+        source = f" · {escape(rainfall.source)}" if cycle is None else ""
+        entries.append(f'<li><a href="{area_id}.html">{escape(area.name)}</a> · {rain:g} mm forecast rain{source}</li>')
     links = "\n".join(entries)
     title = "Archived three-hour flood forecast maps" if archive else "Three-hour flood forecast maps"
+    model_cycle = f"<p>Rain source is NOAA GFS ({cycle:%d %b %Y, %H:%M} UTC model cycle).</p>" if cycle else ""
     comparison = ""
     if compare_blockage:
         comparison = "<p>Use the drainage selector to compare no drains, an open network, and blocked outfalls.</p>"
@@ -67,7 +103,7 @@ def write_index(
   <main>
     <h1>{title}</h1>
     <p>{window}</p>
-    <p>Rain source is NOAA GFS ({cycle:%d %b %Y, %H:%M} UTC model cycle).</p>
+    {model_cycle}
     <ul>
       {links}
     </ul>
@@ -82,8 +118,8 @@ def write_index(
 
 
 def build_maps(
-    output: Path, forecast_dir: Path, cycle: datetime, start: datetime, forecasts: dict[str, dict],
-    *, archive: bool = False, compare_drainage: bool = False, compare_blockage: bool = False,
+    output: Path, inputs: dict[str, ForecastInput], *, cycle: datetime | None = None,
+    archive: bool = False, compare_drainage: bool = False, compare_blockage: bool = False,
 ) -> Path:
     compare_drainage = compare_drainage or compare_blockage
     expected = ["index.html"]
@@ -103,12 +139,15 @@ def build_maps(
     with TemporaryDirectory(dir=output.parent) as scratch:
         staging = Path(scratch) / "maps"
         staging.mkdir()
+        # Run every scenario from the same bytes we validated, even if a feed updates during the run.
         for area_id in STUDY_AREAS:
+            rainfall = Path(scratch) / f"{area_id}_forecast.json"
+            rainfall.write_bytes(inputs[area_id].document)
             depth = staging / f"{area_id}.tif"
             roads = Path("data", f"{area_id}_osm_map.json")
             road_args = ["--roads", str(roads)] if roads.is_file() else []
             terrain = [sys.executable, "-B", "real_terrain.py", "--area", area_id,
-                       "--forecast", str(forecast_dir / f"{area_id}_forecast.json")]
+                       "--forecast", str(rainfall)]
             subprocess.run([*terrain, "--output", str(depth)], check=True, stdout=subprocess.DEVNULL)
             compare_args = []
             if compare_drainage:
@@ -131,7 +170,7 @@ def build_maps(
                  "--output", str(staging / f"{area_id}.html"), *road_args],
                 check=True, stdout=subprocess.DEVNULL,
             )
-        write_index(staging, cycle, start, forecasts, archive=archive,
+        write_index(staging, inputs, cycle=cycle, archive=archive,
                     compare_drainage=compare_drainage, compare_blockage=compare_blockage)
         try:
             staging.rename(output)
@@ -145,33 +184,43 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--cycle-utc", type=utc_hour, help="Model run to replay from the NOAA archive")
     parser.add_argument("--start-utc", type=utc_hour, help="First hour of the archive forecast window")
+    parser.add_argument("--forecast-dir", type=Path, help="Use three local <area>_forecast.json files in place of GFS")
     parser.add_argument("--compare-drainage", action="store_true", help="Add an illustrative pipe-network scenario")
     parser.add_argument("--compare-blockage", action="store_true", help="Compare no drains, open drains, and blocked outfalls")
     args = parser.parse_args()
     archive = args.cycle_utc is not None
     if archive != (args.start_utc is not None):
         parser.error("Supply --cycle-utc and --start-utc together to replay an archived forecast.")
+    if args.forecast_dir and archive:
+        parser.error("Choose either --forecast-dir or the NOAA cycle and start timestamps.")
     try:
         for elevation in {area.elevation_path for area in STUDY_AREAS.values()}:
             if not elevation.is_file():
                 raise FileNotFoundError(f"Missing elevation tile {elevation}. See the README for downloads.")
         output = Path("outputs", "nowcasts")
-        if archive:
-            cycle, start = args.cycle_utc, args.start_utc
-            downloads, forecasts = download_forecasts(cycle, start, archive=True)
-            output /= "archive"
+        if args.forecast_dir:
+            cycle = None
+            inputs = load_forecast_inputs(args.forecast_dir)
+            output /= "imported"
+            name = imported_run_name(inputs)
         else:
-            now = datetime.now(UTC)
-            start = next_window(now)
-            cycle, downloads, forecasts = latest_forecast(now, start)
-        forecast_dir = save_forecasts(cycle, start, downloads, forecasts, archive=archive)
-        name = run_name(cycle, start)
+            if archive:
+                cycle, start = args.cycle_utc, args.start_utc
+                downloads, forecasts = download_forecasts(cycle, start, archive=True)
+                output /= "archive"
+            else:
+                now = datetime.now(UTC)
+                start = next_window(now)
+                cycle, downloads, forecasts = latest_forecast(now, start)
+            forecast_dir = save_forecasts(cycle, start, downloads, forecasts, archive=archive)
+            inputs = load_forecast_inputs(forecast_dir)
+            name = run_name(cycle, start)
         if args.compare_blockage:
             name += "_blockage"
         elif args.compare_drainage:
             name += "_drainage"
         index = build_maps(
-            output / name, forecast_dir, cycle, start, forecasts, archive=archive, compare_drainage=args.compare_drainage,
+            output / name, inputs, cycle=cycle, archive=archive, compare_drainage=args.compare_drainage,
             compare_blockage=args.compare_blockage,
         )
     except subprocess.CalledProcessError as error:
