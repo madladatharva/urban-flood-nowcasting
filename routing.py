@@ -1,6 +1,6 @@
 """Compare routes on the mapped road graph and one simulated depth layer."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import heappop, heappush
 from math import inf
 
@@ -21,6 +21,7 @@ class Edge:
 class RoadGraph:
     positions: dict[int, Point]
     outgoing: dict[int, list[Edge]]
+    street_names: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ def build_road_graph(data: dict, *, crs, grid_transform, shape: tuple[int, int])
     """Join roads only at a shared OpenStreetMap node and keep edges inside the grid."""
     positions = {}
     outgoing = {}
+    street_names: dict[int, set[str]] = {}
     rows, columns = shape
     for way, vertices in projected_ways(data, crs=crs, grid_transform=grid_transform):
         tags = way["tags"]
@@ -71,6 +73,8 @@ def build_road_graph(data: dict, *, crs, grid_transform, shape: tuple[int, int])
         if not isinstance(node_ids, list) or len(node_ids) != len(vertices):
             raise ValueError("Routing needs a map extract with original road node IDs.")
         unassessed = separate_level(tags)
+        name = tags.get("name") or tags.get("ref")
+        name = name.strip() if isinstance(name, str) else ""
         for first, second, start, end in zip(node_ids, node_ids[1:], vertices, vertices[1:]):
             if not all(0 <= x < columns and 0 <= y < rows for x, y in (start, end)):
                 continue
@@ -82,11 +86,14 @@ def build_road_graph(data: dict, *, crs, grid_transform, shape: tuple[int, int])
             distance = segment_metres(start, end, grid_transform)
             cells = tuple(piece.cell for piece in pieces)
             positions[first], positions[second] = start, end
+            if name:
+                street_names.setdefault(first, set()).add(name)
+                street_names.setdefault(second, set()).add(name)
             if direction >= 0:
                 outgoing.setdefault(first, []).append(Edge(second, distance, cells, unassessed))
             if direction <= 0:
                 outgoing.setdefault(second, []).append(Edge(first, distance, cells, unassessed))
-    return RoadGraph(positions, outgoing)
+    return RoadGraph(positions, outgoing, {node: tuple(sorted(names)) for node, names in street_names.items()})
 
 
 def shortest_path(

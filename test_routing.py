@@ -38,16 +38,19 @@ class RoutingTests(unittest.TestCase):
                     for i, (x, y) in enumerate(zip(lon, lat), start=1)]
         elements += [
             {"type": "way", "id": 10, "nodes": [1, 2],
-             "tags": {"highway": "residential", "oneway": "-1"}},
-            {"type": "way", "id": 11, "nodes": [3, 4], "tags": {"highway": "residential"}},
+             "tags": {"highway": "residential", "oneway": "-1", "name": "River Road"}},
+            {"type": "way", "id": 11, "nodes": [3, 4], "tags": {"highway": "residential", "ref": "A12"}},
             {"type": "way", "id": 12, "nodes": [4, 5],
-             "tags": {"highway": "service", "access": "private"}},
+             "tags": {"highway": "service", "access": "private", "name": "Private Drive"}},
         ]
         graph = build_road_graph({"elements": elements}, crs=crs, grid_transform=affine, shape=(2, 2))
         self.assertEqual(shortest_path(graph, 2, 1).nodes, (2, 1))
         self.assertIsNone(shortest_path(graph, 1, 2))
         self.assertIsNone(shortest_path(graph, 2, 4))
         self.assertNotIn(5, graph.positions)
+        self.assertEqual(graph.street_names, {
+            1: ("River Road",), 2: ("River Road",), 3: ("A12",), 4: ("A12",),
+        })
 
 
 if __name__ == "__main__":

@@ -89,6 +89,7 @@ class RouteReplay:
         return metadata
 
     def nodes(self) -> dict:
+        destinations = {edge.target for edges in self.graph.outgoing.values() for edge in edges}
         return {
             "nodes": [
                 {
@@ -96,6 +97,9 @@ class RouteReplay:
                     "longitude": lon,
                     "latitude": lat,
                     "grid_point": self.graph.positions[node],
+                    "street_names": self.graph.street_names.get(node, ()),
+                    "can_start": bool(self.graph.outgoing.get(node)),
+                    "can_end": node in destinations,
                 }
                 for node, (lon, lat) in sorted(self.coordinates.items())
             ],
@@ -126,7 +130,7 @@ class RouteReplay:
             raise RequestError(HTTPStatus.NOT_FOUND, f"Choose nodes from {api_prefix}/nodes.")
         shortest = shortest_path(self.graph, start, end)
         if shortest is None:
-            raise RequestError(HTTPStatus.NOT_FOUND, "No mapped route connects these nodes in the study area.")
+            raise RequestError(HTTPStatus.NOT_FOUND, "No mapped route connects these points inside the study area.")
 
         screened = screen_route(self.graph, shortest, times[time])
         return {

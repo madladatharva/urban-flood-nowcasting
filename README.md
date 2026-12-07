@@ -252,7 +252,7 @@ Open all three pilots from a single forecast folder created by `nowcast.py`:
   --forecast-run outputs/nowcasts/archive/20240724T18Z_20240724T22Z
 ```
 
-The viewer opens on the Kurla map. Choose **Mumbai**, **Pune**, or **PCMC**, move the timeline, and pick two road points to compare routes. **Try an example trip** loads a route within the selected pilot. Open **Model details** for the rainfall input, drainage scenarios and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
+The viewer opens on the Kurla map. Choose **Mumbai**, **Pune**, or **PCMC** and move the timeline. Search a mapped street for the start or destination, or use **Pick on map** to place it directly. Search uses street names and road references in the selected pilot. A result selects a point on that street. **Try an example trip** loads a route within the selected pilot. Open **Model details** for the rainfall input, drainage scenarios and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
 
 For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where `<area>` is `kurla`, `pune`, or `pcmc`.
 
@@ -276,7 +276,7 @@ curl 'http://127.0.0.1:8000/api/v1/routes?start=7380517077&end=13394483489&time=
 
 The response includes the shortest route and the screened alternative as GeoJSON lines with distances in metres. When the two nodes are connected but no route passes the screen, `alternative` is `null`. The default scenario is `baseline`. Request one of the listed times with a UTC offset or `Z`. Stop the local server with Ctrl+C.
 
-Add `--viewer` to the server command and open [the map on localhost](http://127.0.0.1:8000/) to select your own trip. Choose **Pick start** and **Pick end** and select the corresponding dots on the map. You can move from cell to cell with the arrow keys and select a nearby road node with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip.
+Add `--viewer` to the server command to select your own trip. Search for each street or use **Pick on map** beside the start and destination. On the map, you can move from cell to cell with the arrow keys and select a nearby road point with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip. [Open the local map](http://127.0.0.1:8000/)
 
 For the Pune and PCMC replays, start the server with `.venv/bin/python route_server.py --area pune --viewer` or `.venv/bin/python route_server.py --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
 

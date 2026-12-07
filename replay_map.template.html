@@ -85,13 +85,31 @@
         <section id="route-panel" hidden>
           <h2 id="route-title" tabindex="-1">Example route</h2>
           <div id="route-picker" hidden>
-            <div class="picker-buttons">
-              <button id="pick-start" type="button" aria-pressed="false" disabled><span aria-hidden="true">A</span>Pick start</button>
-              <button id="pick-end" type="button" aria-pressed="false" disabled><span aria-hidden="true">B</span>Pick end</button>
-              <button id="clear-route" class="text-button" type="button" disabled>Clear</button>
+            <div class="route-point">
+              <label for="search-start"><span aria-hidden="true">A</span>Start</label>
+              <div class="route-field">
+                <input id="search-start" type="search" autocomplete="off" spellcheck="false" maxlength="100"
+                       aria-controls="street-results-start" placeholder="Search a street" disabled>
+                <button id="pick-start" type="button" aria-pressed="false" disabled aria-label="Pick start on the map">Pick on map</button>
+              </div>
+              <ul id="street-results-start" class="street-results" aria-label="Matching streets for start" hidden></ul>
+              <p id="street-message-start" class="note street-message" role="status"></p>
+            </div>
+            <div class="route-point">
+              <label for="search-end"><span aria-hidden="true">B</span>Destination</label>
+              <div class="route-field">
+                <input id="search-end" type="search" autocomplete="off" spellcheck="false" maxlength="100"
+                       aria-controls="street-results-end" placeholder="Search a street" disabled>
+                <button id="pick-end" type="button" aria-pressed="false" disabled aria-label="Pick destination on the map">Pick on map</button>
+              </div>
+              <ul id="street-results-end" class="street-results" aria-label="Matching streets for destination" hidden></ul>
+              <p id="street-message-end" class="note street-message" role="status"></p>
             </div>
             <p class="note" id="picker-guidance" aria-live="polite"></p>
-            <button id="example-route" class="text-button example-route" type="button" hidden disabled>Try an example trip</button>
+            <div class="picker-actions">
+              <button id="example-route" class="text-button" type="button" hidden disabled>Try an example trip</button>
+              <button id="clear-route" class="text-button" type="button" disabled>Clear route</button>
+            </div>
           </div>
           <p class="note" id="route-status" aria-live="polite"></p>
           <div id="route-output" hidden>
@@ -170,6 +188,9 @@
     const showRoads = id("show-roads");
     const showRoutes = id("show-routes");
     const picker = data.live_routes ? createRoutePicker(draw, data.route_api) : null;
+    const searchFields = picker
+      ? ["start", "end"].map(endpoint => connectStreetSearch(picker, endpoint, [data.columns / 2, data.rows / 2]))
+      : [];
     const width = map.width / data.columns;
     const height = map.height / data.rows;
     const levels = [
@@ -408,6 +429,7 @@
 
     function drawLiveRoutes(frame, scenario) {
       const state = picker.state;
+      searchFields.forEach(field => field.sync());
       picker.refresh(frame.time, scenario);
       for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
         id(buttonId).disabled = !state.ready;
@@ -587,15 +609,21 @@
     if (picker) {
       for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
         id(buttonId).addEventListener("click", () => {
+          searchFields.forEach(field => field.close());
           picker.begin(endpoint);
           if (picker.state.picking) map.focus();
         });
       }
-      id("clear-route").addEventListener("click", picker.clear);
+      id("clear-route").addEventListener("click", () => {
+        picker.clear();
+        searchFields.forEach(field => field.reset());
+      });
       id("example-route").addEventListener("click", () => {
         picker.useExample(data.route_example);
         draw();
       });
+      id("search-start").addEventListener("focus", searchFields[1].close);
+      id("search-end").addEventListener("focus", searchFields[0].close);
     }
     map.addEventListener("click", event => {
       const bounds = map.getBoundingClientRect();

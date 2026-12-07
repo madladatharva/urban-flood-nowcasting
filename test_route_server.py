@@ -21,6 +21,7 @@ class RouteAPITests(unittest.TestCase):
             graph=RoadGraph(
                 {1: (0, 0), 2: (1, 0), 3: (0, 1), 4: (2, 2)},
                 {1: [Edge(2, 60, (0,)), Edge(3, 40, (1,))], 3: [Edge(2, 40, (1,))]},
+                {1: ("River Road",), 2: ("River Road", "Valley Road")},
             ),
             coordinates={1: (72.88, 19.06), 2: (72.89, 19.06),
                          3: (72.88, 19.07), 4: (72.89, 19.07)},
@@ -69,6 +70,14 @@ class RouteAPITests(unittest.TestCase):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual([node["id"] for node in body["nodes"]], [1, 2, 3, 4])
         self.assertEqual(body["nodes"][2]["grid_point"], (0, 1))
+        start, destination, intermediate, isolated = body["nodes"]
+        self.assertEqual(destination["street_names"], ("River Road", "Valley Road"))
+        self.assertTrue(start["can_start"])
+        self.assertFalse(start["can_end"])
+        self.assertFalse(destination["can_start"])
+        self.assertTrue(destination["can_end"])
+        self.assertTrue(intermediate["can_start"] and intermediate["can_end"])
+        self.assertFalse(isolated["can_start"] or isolated["can_end"])
 
     def test_forecast_requests_use_the_selected_pilots_road_graph(self):
         pune = replace(self.replay, study_area="Sinhagad Road, Pune",
