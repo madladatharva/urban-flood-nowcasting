@@ -27,11 +27,13 @@ from validate_replay import evaluate_replay, read_observations
 from city_triage import official_helplines
 from validation_report import build_pilot_audit, validation_payload
 
-TEMPLATE = Path(__file__).with_name("replay_map.template.html")
-STYLE = Path(__file__).with_name("replay_map.css")
-THEME = Path(__file__).with_name("ui_theme.css")
-ROUTE_PICKER = Path(__file__).with_name("replay_route_picker.js")
-VIEWER_ASSETS = tuple(Path(__file__).with_name(name) for name in (
+WEB_ROOT = Path(__file__).resolve().parent / "web"
+ASSETS = WEB_ROOT / "assets"
+TEMPLATE = WEB_ROOT / "templates" / "replay_map.template.html"
+STYLE = ASSETS / "replay_map.css"
+THEME = ASSETS / "ui_theme.css"
+ROUTE_PICKER = ASSETS / "replay_route_picker.js"
+VIEWER_ASSETS = tuple(ASSETS / name for name in (
     "ui_shell.js", "replay_map_view.js", "replay_charts.js", "replay_run_controls.js", "replay_ui.js",
 ))
 PILOT_SUBTITLES = {"kurla": "Kurla", "pune": "Sinhagad Rd", "pcmc": "Old Sangvi"}
@@ -408,7 +410,7 @@ def render_map_html(
     data: dict, *, pilot_links: dict[str, str] | None = None, current_pilot: str | None = None,
 ) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
-    template = template.replace("__THEME_BOOTSTRAP__", TEMPLATE.with_name("theme_bootstrap.js").read_text(encoding="utf-8"), 1)
+    template = template.replace("__THEME_BOOTSTRAP__", (ASSETS / "theme_bootstrap.js").read_text(encoding="utf-8"), 1)
     template = template.replace("__REPLAY_STYLE__", "@layer legacy {\n" + STYLE.read_text(encoding="utf-8")
                                 + "\n}\n" + THEME.read_text(encoding="utf-8"), 1)
     forecast = bool(data.get("forecast_issued_at_utc"))
@@ -438,7 +440,7 @@ def render_map_html(
         data = {**data, "official_helplines": official_helplines(city_id)}
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     assets = "\n".join(asset.read_text(encoding="utf-8") for asset in VIEWER_ASSETS)
-    live_module = '<script type="module">' + Path(__file__).with_name("maplibre_view.js").read_text(encoding="utf-8") + "</script>" if data.get("live_routes") else ""
+    live_module = '<script type="module">' + (ASSETS / "maplibre_view.js").read_text(encoding="utf-8") + "</script>" if data.get("live_routes") else ""
     return (template.replace("__LIVE_MAP_MODULE__", live_module)
             .replace("__ROUTE_PICKER_JS__", script, 1)
             .replace("__VIEWER_ASSETS__", assets, 1).replace("__REPLAY_DATA__", encoded, 1))

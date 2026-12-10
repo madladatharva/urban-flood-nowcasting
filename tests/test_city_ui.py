@@ -15,7 +15,7 @@ from city_areas import CITY_AREAS
 from city_map_page import CITY_NAMES
 from city_nowcast import CityRun, CityRunSelection
 from route_server import serve_response
-from test_city_routing import city_fixture
+from tests.test_city_routing import city_fixture
 
 
 class PageMarkup(HTMLParser):

@@ -16,10 +16,10 @@ from route_server import RouteReplay, handle_get, handle_post, load_forecast_sit
 from routing import Edge, RoadGraph
 from run_manager import JULY_BENCHMARK, RunManager
 from shelters import Facility
-from test_run_manager import await_result, replay_for
-from test_city_routing import city_fixture
-from test_micro_zoom import city_with_dem
-from test_whatif import TIMES, small_inputs
+from tests.test_run_manager import await_result, replay_for
+from tests.test_city_routing import city_fixture
+from tests.test_micro_zoom import city_with_dem
+from tests.test_whatif import TIMES, small_inputs
 
 
 class RouteAPITests(unittest.TestCase):

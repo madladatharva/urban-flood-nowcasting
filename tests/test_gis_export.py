@@ -6,7 +6,7 @@ import unittest
 
 from gis_export import city_geojson, city_sitrep, pilot_geojson
 from real_terrain import DEFAULT_STUDY_AREA, STUDY_CRS, study_grid_transform
-from test_city_triage import staged_city
+from tests.test_city_triage import staged_city
 
 
 class GISExportTests(unittest.TestCase):

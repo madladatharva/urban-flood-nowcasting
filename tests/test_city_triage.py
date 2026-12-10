@@ -7,7 +7,7 @@ import numpy as np
 
 from city_triage import official_helplines, summarize_city, watchlist
 from routing import utc_stamp
-from test_city_routing import city_fixture
+from tests.test_city_routing import city_fixture
 
 
 def staged_city():

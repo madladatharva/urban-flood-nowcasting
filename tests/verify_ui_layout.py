@@ -468,7 +468,7 @@ def main():
     parser.add_argument("--only", help="Run one page path, such as /cities/mumbai/")
     parser.add_argument("--width", type=int, choices=(1280, 1440, 390))
     args = parser.parse_args()
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parents[1]
     os.chdir(root)
     env = os.environ.copy()
     mac = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")

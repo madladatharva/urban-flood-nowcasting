@@ -42,7 +42,8 @@ def navigation(*, current=None, city_id=None, available=()):
 
 @lru_cache
 def asset(path):
-    return (ROOT / path).read_text(encoding="utf-8")
+    folder = "templates" if path.endswith(".html") else "assets"
+    return (ROOT / "web" / folder / path).read_text(encoding="utf-8")
 
 
 def shared_parts():
