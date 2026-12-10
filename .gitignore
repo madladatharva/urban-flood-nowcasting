@@ -32,6 +32,9 @@ coverage/
 /work/
 /scratch/
 *.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 .ipynb_checkpoints/
 
 # OS and local editor state

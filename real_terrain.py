@@ -14,9 +14,11 @@ from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform
 
+from cell_drivers import DRIVER_SCHEMA_VERSION, driver_path, write_drivers
 from drainage import capacity_grid_lph, read_inlets, read_network
-from grid import simulate_grid
+from grid import DEFAULT_SUBSTEP_SECONDS, SOLVER_VERSION, simulate_grid
 from inflow import read_inflow
+from landcover import read_landcover
 from outlet import read_outlets
 from rainfall import STEP_MINUTES, read_imerg_replay, read_rain_forecast
 
@@ -96,6 +98,9 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     add_area_argument(parser)
     parser.add_argument("--elevation", type=Path, help="Override the elevation tile for this pilot")
+    parser.add_argument("--roads", type=Path, help="Override the OSM map extract used for land cover")
+    parser.add_argument("--substep-seconds", type=float, default=DEFAULT_SUBSTEP_SECONDS,
+                        help="Maximum Manning flow step in seconds (default: 60)")
     rainfall_inputs = parser.add_mutually_exclusive_group()
     rainfall_inputs.add_argument("--rainfall", type=Path, help="Historical NASA IMERG CSV")
     rainfall_inputs.add_argument("--forecast", type=Path, help="JSON with six half-hour forecast rain amounts")
@@ -116,6 +121,8 @@ def main() -> None:
         parser.error("--inflow requires --rainfall or --forecast to define the intervals.")
     area = STUDY_AREAS[args.area]
     elevation_path = args.elevation or area.elevation_path
+    default_roads = Path("data", f"{args.area}_osm_map.json")
+    roads_path = args.roads or (default_roads if default_roads.exists() else None)
     suffix = (
         ("_forecast" if args.forecast else "_replay" if args.rainfall else "")
         + ("_inflow" if args.inflow else "")
@@ -124,8 +131,10 @@ def main() -> None:
         + ("_blocked" if args.block_outfalls else "")
     )
     output_path = args.output or Path(f"outputs/{args.area}{suffix}_depth.tif")
-    inputs = (elevation_path, args.rainfall, args.forecast, args.inflow, args.outlets, args.inlets, args.network)
-    if any(path and path.resolve() == output_path.resolve() for path in inputs):
+    inputs = (elevation_path, roads_path, args.rainfall, args.forecast,
+              args.inflow, args.outlets, args.inlets, args.network)
+    products = {output_path.resolve(), driver_path(output_path).resolve()}
+    if len(products) != 2 or any(path and path.resolve() in products for path in inputs):
         parser.error("The output path must differ from the input files.")
     if not elevation_path.is_file():
         parser.error(f"Elevation tile missing at {elevation_path}. See the README to download it.")
@@ -150,6 +159,13 @@ def main() -> None:
             rain_mm_per_step = timed_rain.depths_mm
             step_minutes = STEP_MINUTES
         elevations, grid_transform = load_study_elevations(elevation_path, area)
+        surface = {}
+        landcover_source = "Fully impervious fallback"
+        if roads_path:
+            with roads_path.open(encoding="utf-8") as source:
+                landcover = read_landcover(source, crs=STUDY_CRS, grid_transform=grid_transform, shape=elevations.shape)
+            surface = vars(landcover)
+            landcover_source = f"OpenStreetMap land-cover estimates ({roads_path.name})"
         if args.inflow:
             with args.inflow.open(encoding="utf-8") as source:
                 inflow_source, boundary_inflows = read_inflow(
@@ -174,7 +190,7 @@ def main() -> None:
             if args.block_outfalls:
                 network = network.with_blocked_outfalls()
         steps = simulate_grid(
-            elevations.tolist(),
+            elevations,
             rain_mm_per_step,
             cell_area_m2=CELL_SIZE_M ** 2,
             step_minutes=step_minutes,
@@ -182,12 +198,18 @@ def main() -> None:
             network=network,
             boundary_inflows=boundary_inflows,
             boundary_outlets=boundary_outlets,
+            substep_seconds=args.substep_seconds,
+            **surface,
         )
     except (OSError, RasterioError, ValueError) as error:
         parser.error(str(error))
 
     final = steps[-1]
     output_steps = steps if timed_rain else [final]
+    valid_times = [
+        (timed_rain.start_utc + timedelta(minutes=step.elapsed_minutes)).isoformat() if timed_rain else None
+        for step in steps
+    ]
     run_label = (
         "rainfall forecast scenario" if forecast else
         "historical satellite rainfall replay" if replay else "synthetic rainfall"
@@ -227,11 +249,12 @@ def main() -> None:
                 band, rain_l=step.rain_l, upstream_l=step.upstream_l, downstream_l=step.downstream_l,
                 drained_l=step.drained_l, stored_l=step.stored_l,
                 network_stored_l=step.network_stored_l, overflow_l=step.overflow_l,
+                infiltrated_litres=step.infiltrated_litres, balance_error_l=step.balance_error_l,
+                pump_discharge_litres=step.pump_discharge_litres,
             )
             if timed_rain:
-                valid_time = timed_rain.start_utc + timedelta(minutes=step.elapsed_minutes)
                 output.update_tags(
-                    band, valid_time_utc=valid_time.isoformat(), rainfall_mm=timed_rain.depths_mm[band - 1]
+                    band, valid_time_utc=valid_times[band - 1], rainfall_mm=timed_rain.depths_mm[band - 1]
                 )
         output.update_tags(
             study_area=area.name,
@@ -240,6 +263,10 @@ def main() -> None:
             drainage_kind=drainage_kind,
             inlets=json.dumps([asdict(node) for node in (network.junctions if network else inlets)]),
             pipes=json.dumps([asdict(pipe) for pipe in network.pipes] if network else []),
+            solver_version=SOLVER_VERSION,
+            driver_schema_version=DRIVER_SCHEMA_VERSION,
+            substep_seconds=args.substep_seconds,
+            landcover_source=landcover_source,
         )
         if inflow_source:
             output.update_tags(
@@ -267,6 +294,7 @@ def main() -> None:
                 rainfall_cell_longitude=replay.longitude,
             )
 
+    write_drivers(output_path, elevations.shape, steps, valid_times)
     print(f"{area.name} | {CELLS_PER_SIDE} × {CELLS_PER_SIDE} cells at {CELL_SIZE_M} m")
     print(f"Elevation range: {elevations.min():.1f} to {elevations.max():.1f} m")
     if forecast:
@@ -292,6 +320,7 @@ def main() -> None:
         print(f"Outfall discharged {sum(step.drained_l for step in steps):,.0f} L.")
         print(f"Junctions returned {sum(step.overflow_l for step in steps):,.0f} L to the surface over the run.")
         print(f"Water still stored in the network: {final.network_stored_l:,.0f} L.")
+    print(f"Infiltrated: {sum(step.infiltrated_litres for step in steps):,.0f} L. {landcover_source}.")
     print(f"Wrote simulated depth in centimetres to {output_path}")
 
 

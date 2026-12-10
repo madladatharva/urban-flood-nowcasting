@@ -6,11 +6,20 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import call, patch
 
+from cell_drivers import driver_path
 from gfs_forecast import ForecastUnavailable
 from nowcast import build_maps, imported_run_name, latest_forecast, load_forecast_inputs, next_window
+from reports_db import ReportsDB
 
 START = datetime(2026, 12, 6, 0, tzinfo=UTC)
 AREAS = ("kurla", "pune", "pcmc")
+
+
+def write_build_product(command, **_):
+    output = Path(command[command.index("--output") + 1])
+    output.write_text("new product", encoding="utf-8")
+    if output.suffix == ".tif":
+        driver_path(output).touch()
 
 
 def write_forecast(folder: Path, area_id: str, *, start: datetime = START, amount: float = 0) -> None:
@@ -73,7 +82,7 @@ class NowcastTests(TestCase):
                 if command[2] == "real_terrain.py":
                     supplied = Path(command[command.index("--forecast") + 1])
                     self.assertEqual(supplied.read_bytes(), inputs[command[4]].document)
-                Path(command[command.index("--output") + 1]).touch()
+                write_build_product(command)
 
             write_forecast(folder, "pune", amount=10)
             with patch("nowcast.subprocess.run", side_effect=run) as process:
@@ -89,6 +98,33 @@ class NowcastTests(TestCase):
                 self.assertEqual(viewer[viewer.index("--compare-replay") + 1], network[network.index("--output") + 1])
                 self.assertTrue((output / f"{area_id}_network.tif").is_file())
 
+    def test_force_replaces_generated_files_only_after_a_complete_build(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            output = folder / "run"
+            for area_id in AREAS:
+                write_forecast(folder, area_id)
+            inputs = load_forecast_inputs(folder)
+            with patch("nowcast.subprocess.run", side_effect=write_build_product) as process:
+                build_maps(output, inputs, compare_blockage=True)
+                self.assertEqual(process.call_count, 12)
+                self.assertTrue(driver_path(output / "kurla_blocked.tif").is_file())
+                self.assertIn("solver_version", json.loads((output / "run.json").read_text()))
+            (output / "kurla.tif").write_text("old", encoding="utf-8")
+            with patch("nowcast.subprocess.run") as process:
+                build_maps(output, inputs, compare_blockage=True)
+                process.assert_not_called()
+            with patch("nowcast.subprocess.run", side_effect=CalledProcessError(2, "solver")):
+                with self.assertRaises(CalledProcessError):
+                    build_maps(output, inputs, compare_blockage=True, force=True)
+            self.assertEqual((output / "kurla.tif").read_text(), "old")
+            with patch("nowcast.subprocess.run", side_effect=write_build_product):
+                build_maps(output, inputs, compare_blockage=True, force=True)
+            self.assertEqual((output / "kurla.tif").read_text(), "new product")
+            with patch("nowcast.subprocess.run", side_effect=write_build_product) as process:
+                build_maps(output, inputs, compare_blockage=True, substep_seconds=30)
+                self.assertEqual(process.call_count, 12)
+
     def test_import_separates_revisions_and_rejects_mixed_forecast_windows(self):
         with TemporaryDirectory() as scratch:
             folder = Path(scratch)
@@ -100,3 +136,20 @@ class NowcastTests(TestCase):
             write_forecast(folder, "pune", start=START + timedelta(minutes=30))
             with self.assertRaisesRegex(ValueError, "same three-hour window"):
                 load_forecast_inputs(folder)
+
+    def test_force_rebuild_keeps_the_live_report_database_in_place(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            output = folder / "run"
+            for area_id in AREAS:
+                write_forecast(folder, area_id)
+            inputs = load_forecast_inputs(folder)
+            with patch("nowcast.subprocess.run", side_effect=write_build_product):
+                build_maps(output, inputs)
+                path = output / "reports.sqlite3"
+                store = ReportsDB(path)
+                report = store.create_report("kurla", 19.06, 72.88, 0, 1, "ankle")
+                inode = path.stat().st_ino
+                build_maps(output, inputs, force=True)
+            self.assertEqual(path.stat().st_ino, inode)
+            self.assertEqual(store.confirm_report(report["id"])["confirmations"], 2)

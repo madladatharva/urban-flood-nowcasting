@@ -1,12 +1,98 @@
 import unittest
+from datetime import datetime, timedelta
 
 from rasterio.transform import from_origin
 from rasterio.warp import transform
 
-from routing import Edge, RoadGraph, build_road_graph, route_comparison, shortest_path
+from routing import (
+    DEFAULT_PROFILE, TRAVEL_PROFILES, Edge, RoadGraph, Route, RoutingOverlays, build_road_graph, route_comparison,
+    route_metrics, screen_route, shortest_path, temporal_advisory, unverified_cautions,
+)
 
 
 class RoutingTests(unittest.TestCase):
+    def test_verified_report_can_only_raise_depth_and_closure_blocks_every_mode(self):
+        graph = RoadGraph(
+            {1: (0, 0), 2: (1, 0), 3: (1, 1)},
+            {1: [Edge(2, 60, (0,)), Edge(3, 40, (1,))], 3: [Edge(2, 40, (1,))]},
+        )
+        shortest = shortest_path(graph, 1, 2)
+        profile = TRAVEL_PROFILES["emergency"]
+        depths = [3, 5]
+        lower = RoutingOverlays({0: 1})
+        self.assertEqual(route_metrics(shortest, depths, profile, verified_overlays=lower)["max_depth_cm"], 3)
+        raised = RoutingOverlays({0: 40})
+        stats = route_metrics(shortest, depths, profile, verified_overlays=raised)
+        self.assertEqual((stats["max_depth_cm"], stats["risk_level"]), (40, "unsafe"))
+        self.assertEqual(screen_route(graph, shortest, depths, 40, verified_overlays=raised).alternative.metres, 80)
+        closed = RoutingOverlays(blocked_cells={0})
+        self.assertTrue(route_metrics(shortest, depths, profile, verified_overlays=closed)["intersects_verified_closure"])
+        for mode in TRAVEL_PROFILES.values():
+            screened = screen_route(graph, shortest, depths, mode.threshold_cm, verified_overlays=closed)
+            self.assertTrue(screened.shortest_flagged)
+            self.assertEqual(screened.alternative.metres, 80)
+
+    def test_pending_metadata_only_annotates_crossed_cells_and_future_closure_changes_advisory(self):
+        route = Route((1, 2), (Edge(2, 60, (1,)),), 60)
+        self.assertEqual(unverified_cautions(route, {0: [{"id": 8}], 1: [{"id": 4}]}), [{"id": 4}])
+        first = datetime.fromisoformat("2024-07-24T23:30:00Z")
+        second = first + timedelta(minutes=30)
+        observations = {second: RoutingOverlays(blocked_cells={1})}
+        profile = TRAVEL_PROFILES["emergency"]
+        advice = temporal_advisory(route, {first: [0, 0], second: [0, 0]}, first, profile,
+                                   verified_overlays=observations)
+        self.assertEqual(advice["status"], "deteriorating")
+        self.assertEqual(advice["first_unsafe_time_utc"], "2024-07-25T00:00:00Z")
+        self.assertEqual([frame["safe"] for frame in advice["frame_depths"]], [True, False])
+
+    def test_each_vehicle_uses_a_different_route_on_the_same_depth_grid(self):
+        graph = RoadGraph(
+            {node: (node, 0) for node in range(1, 6)},
+            {
+                1: [Edge(2, 10, (0,)), Edge(3, 10, (1,)), Edge(4, 15, (2,)), Edge(5, 20, (3,))],
+                3: [Edge(2, 10, (1,))], 4: [Edge(2, 15, (2,))], 5: [Edge(2, 20, (3,))],
+            },
+        )
+        travel = shortest_path(graph, 1, 2)
+        depths = [25, 15, 10, 9]
+        for mode, expected in (("pedestrian", 40), ("two_wheeler", 30), ("car", 20), ("emergency", 10)):
+            with self.subTest(mode=mode):
+                result = screen_route(graph, travel, depths, TRAVEL_PROFILES[mode].threshold_cm)
+                self.assertEqual(result.alternative.metres, expected)
+        self.assertEqual(screen_route(graph, travel, depths, DEFAULT_PROFILE.threshold_cm).alternative.metres, 40)
+
+    def test_water_adjusted_eta_and_risk_include_exact_boundaries(self):
+        profile = TRAVEL_PROFILES["car"]
+        route = Route((1, 2, 3, 4), (Edge(2, 600, (0,)), Edge(3, 600, (1,)), Edge(4, 600, (2, 3))), 1800)
+        for depths, risk in (([0, 1.99, 0, 0], "safe"), ([0, 2, 11, 12], "caution"), ([0, 2, 12, 25], "unsafe")):
+            with self.subTest(depths=depths):
+                assessment = route_metrics(route, depths, profile)
+                self.assertEqual(assessment["vehicle"], "car")
+                self.assertEqual(assessment["max_depth_cm"], max(depths))
+                self.assertEqual(assessment["risk_level"], risk)
+                expected = (60 * 1.8 / 26) if risk == "safe" else (36 / 26) * (1 + 1 / 0.7 + 1 / 0.45)
+                self.assertAlmostEqual(assessment["estimated_minutes"], round(expected, 1))
+
+    def test_temporal_advisory_looks_ahead_and_excludes_earlier_frames(self):
+        first = datetime.fromisoformat("2024-07-24T23:30:00Z")
+        second, third = (first + timedelta(minutes=step) for step in (30, 60))
+        route = Route((1, 2), (Edge(2, 120, (0, 1)),), 120)
+        frames = {third: [1, 18], first: [3, 7], second: [10, 2]}
+        profile = TRAVEL_PROFILES["pedestrian"]
+        advisory = temporal_advisory(route, frames, first, profile)
+        self.assertEqual(advisory["status"], "deteriorating")
+        self.assertTrue(advisory["safe_now"])
+        self.assertEqual(advisory["first_unsafe_time_utc"], "2024-07-25T00:00:00Z")
+        self.assertEqual(advisory["peak_future_depth_cm"], 18)
+        self.assertEqual([frame["safe"] for frame in advisory["frame_depths"]], [True, False, False])
+        self.assertIn("05:30 IST", advisory["message"])
+        self.assertEqual(temporal_advisory(route, frames, second, profile)["status"], "unsafe_now")
+        self.assertEqual(temporal_advisory(route, frames, first, TRAVEL_PROFILES["car"])["status"], "clear_window")
+        bridge = Route((1, 2), (Edge(2, 120, (0,), True),), 120)
+        unknown = temporal_advisory(bridge, {first: [0]}, first, profile)
+        self.assertFalse(unknown["safe_now"])
+        self.assertIsNone(unknown["first_unsafe_time_utc"])
+
     def test_threshold_redirects_route_and_can_remove_all_options(self):
         graph = RoadGraph(
             {1: (0, 0), 2: (2, 0), 3: (1, 1)},

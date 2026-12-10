@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import json
-from math import floor, hypot, isfinite
+from math import ceil, floor, hypot, isfinite
 from typing import TextIO
 
 from rasterio.transform import rowcol
@@ -32,7 +32,10 @@ def split_across_cells(start, end, *, rows: int, columns: int) -> list[RoadPiece
     cuts = [0.0, 1.0]
     for origin, change, limit in ((x, dx, columns), (y, dy, rows)):
         if change:
-            for edge in range(limit + 1):
+            last = origin + change
+            begin = max(0, floor(min(origin, last)) + 1)
+            end = min(limit, ceil(max(origin, last)) - 1)
+            for edge in range(begin, end + 1):
                 fraction = (edge - origin) / change
                 if 0 < fraction < 1:
                     cuts.append(fraction)
@@ -70,6 +73,8 @@ def read_osm(source: TextIO) -> dict:
 
 def projected_ways(data: dict, *, crs, grid_transform):
     nodes = {item["id"]: item for item in data["elements"] if item.get("type") == "node"}
+    coordinate_index = {}
+    roads = []
     for way in data["elements"]:
         tags = way.get("tags", {})
         if way.get("type") != "way" or tags.get("highway") not in ROAD_CLASSES or tags.get("area") == "yes":
@@ -78,17 +83,23 @@ def projected_ways(data: dict, *, crs, grid_transform):
             geometry = way.get("geometry")
             if geometry is None:
                 geometry = [nodes[ref] for ref in way["nodes"]]
-            longitudes = [float(point["lon"]) for point in geometry]
-            latitudes = [float(point["lat"]) for point in geometry]
+            coordinates = [(float(point["lon"]), float(point["lat"])) for point in geometry]
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"Road {way.get('id')} has invalid geometry.") from error
         if len(geometry) < 2:
             continue
-        if any(not isfinite(value) for value in longitudes + latitudes):
+        if any(not isfinite(value) for pair in coordinates for value in pair):
             raise ValueError(f"Road {way.get('id')} has non-finite coordinates.")
-        xs, ys = transform("EPSG:4326", crs, longitudes, latitudes)
-        pixel_rows, pixel_columns = rowcol(grid_transform, xs, ys, op=lambda value: value)
-        yield way, list(zip(pixel_columns, pixel_rows))
+        indexes = [coordinate_index.setdefault(point, len(coordinate_index)) for point in coordinates]
+        roads.append((way, indexes))
+    if not coordinate_index:
+        return
+    longitudes, latitudes = zip(*coordinate_index)
+    xs, ys = transform("EPSG:4326", crs, longitudes, latitudes)
+    pixel_rows, pixel_columns = rowcol(grid_transform, xs, ys, op=lambda value: value)
+    positions = list(zip(pixel_columns, pixel_rows))
+    for way, indexes in roads:
+        yield way, [positions[index] for index in indexes]
 
 
 def segment_metres(start, end, grid_transform) -> float:
@@ -96,11 +107,15 @@ def segment_metres(start, end, grid_transform) -> float:
 
 
 def road_layer(source: TextIO, *, crs, grid_transform, shape: tuple[int, int]) -> dict:
-    data = read_osm(source)
+    return project_road_layer(read_osm(source), crs=crs, grid_transform=grid_transform, shape=shape)
+
+
+def project_road_layer(data: dict, *, crs, grid_transform, shape: tuple[int, int], ways=None) -> dict:
     rows, columns = shape
     names = []
     pieces = []
-    for way, vertices in projected_ways(data, crs=crs, grid_transform=grid_transform):
+    ways = projected_ways(data, crs=crs, grid_transform=grid_transform) if ways is None else ways
+    for way, vertices in ways:
         tags = way["tags"]
         first_piece = len(pieces)
         unassessed = separate_level(tags)

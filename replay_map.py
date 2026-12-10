@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from datetime import datetime, timedelta
 from html import escape
 import json
-from math import isfinite
+from math import hypot, isfinite
 from pathlib import Path
 
 import numpy as np
@@ -13,17 +13,28 @@ from rasterio.errors import RasterioError
 from rasterio.transform import xy
 from rasterio.warp import transform
 
+from advisories import AdvisoryContext, build_advisory, depth_level, top_road_names
+from cell_drivers import read_drivers
 from rainfall import REPLAY_STEPS, STEP_MINUTES
 from real_terrain import (
     DEFAULT_STUDY_AREA, STUDY_AREAS, STUDY_CRS, StudyArea, add_area_argument, load_study_elevations,
 )
-from roads import read_osm, road_layer
+from roads import project_road_layer, projected_ways, read_osm, split_across_cells
 from routing import build_road_graph, route_comparison
+from shelters import extract_facilities
+from whatif import RoadIndex
 from validate_replay import evaluate_replay, read_observations
+from city_triage import official_helplines
+from validation_report import build_pilot_audit, validation_payload
 
 TEMPLATE = Path(__file__).with_name("replay_map.template.html")
 STYLE = Path(__file__).with_name("replay_map.css")
+THEME = Path(__file__).with_name("ui_theme.css")
 ROUTE_PICKER = Path(__file__).with_name("replay_route_picker.js")
+VIEWER_ASSETS = tuple(Path(__file__).with_name(name) for name in (
+    "ui_shell.js", "replay_map_view.js", "replay_charts.js", "replay_run_controls.js", "replay_ui.js",
+))
+PILOT_SUBTITLES = {"kurla": "Kurla", "pune": "Sinhagad Rd", "pcmc": "Old Sangvi"}
 
 
 def _timestamp(tags: dict[str, str], key: str) -> datetime:
@@ -120,6 +131,10 @@ def read_replay(
                 "network_stored_l": network_stored_l,
                 "overflow_l": overflow_l,
                 "depth_cm": depths_cm.astype("float64").round(3).ravel().tolist(),
+                "peak_depth_cm": float(depths_cm.max()),
+                **{key: float(tags[key]) for key in (
+                    "rain_l", "stored_l", "infiltrated_litres", "pump_discharge_litres", "balance_error_l",
+                ) if key in tags and isfinite(float(tags[key]))},
             })
 
         return {
@@ -127,6 +142,9 @@ def read_replay(
             "forecast_issued_at_utc": forecast_issued_at,
             "model_initialized_at_utc": model_initialized_at,
             "rainfall_source": rainfall_source,
+            "solver_version": metadata.get("solver_version"),
+            "landcover_source": metadata.get("landcover_source"),
+            "substep_seconds": metadata.get("substep_seconds"),
             "upstream_inflow_source": inflow_source,
             "upstream_inflow_entries": metadata.get("upstream_inflow_entries", "[]"),
             "downstream_outlet_source": outlet_source,
@@ -146,6 +164,9 @@ def read_replay(
 def validate_replay_comparison(baseline: dict, comparison: dict) -> None:
     if baseline["inlets"] or not comparison["inlets"]:
         raise ValueError("A comparison needs a baseline with no drains and a replay with inlets.")
+    for key in ("solver_version", "landcover_source", "substep_seconds"):
+        if baseline.get(key) != comparison.get(key):
+            raise ValueError("A drainage comparison needs the same solver and land-cover settings.")
     if (
         comparison["forcing"] != baseline["forcing"]
         or comparison["forecast_issued_at_utc"] != baseline["forecast_issued_at_utc"]
@@ -202,6 +223,80 @@ def read_drainage_comparisons(
     return comparisons
 
 
+def map_bounds(study_transform, shape):
+    nrows, ncols = shape
+    x, y = xy(study_transform, [0, 0, nrows, nrows], [0, ncols, 0, ncols], offset="ul")
+    lon, lat = transform(STUDY_CRS, "EPSG:4326", x, y)
+    return {"south": min(lat), "west": min(lon), "north": max(lat), "east": max(lon),
+            "corners": dict(zip(("nw", "ne", "sw", "se"), zip(lat, lon)))}
+
+
+def map_labels(osm, facilities, *, grid_transform, shape):
+    priorities = {"motorway": 0, "trunk": 0, "primary": 1, "secondary": 2, "tertiary": 3,
+                  "unclassified": 4, "residential": 5, "living_street": 6}
+    choices = {}
+    for way, points in projected_ways(osm, crs=STUDY_CRS, grid_transform=grid_transform):
+        tags = way["tags"]
+        road_type = tags["highway"].removesuffix("_link")
+        name = (tags.get("name") or "").strip()
+        if not name or road_type not in priorities:
+            continue
+        pieces = [
+            (hypot(piece.end[0] - piece.start[0], piece.end[1] - piece.start[1]), piece)
+            for a, b in zip(points, points[1:])
+            for piece in split_across_cells(a, b, rows=shape[0], columns=shape[1])
+        ]
+        length = sum(distance for distance, _ in pieces)
+        if length < (1.5 if priorities[road_type] < 5 else 2.4):
+            continue
+        midpoint = length / 2
+        for distance, piece in pieces:
+            if midpoint <= distance:
+                position = tuple(a + (b - a) * midpoint / distance for a, b in zip(piece.start, piece.end))
+                break
+            midpoint -= distance
+        rank = priorities[road_type], -length
+        if name not in choices or rank < choices[name][0]:
+            choices[name] = rank, position
+    labels = []
+
+    def add(name, point, category):
+        if any(hypot(point[0] - other["point"][0], point[1] - other["point"][1]) < 3 for other in labels):
+            return False
+        labels.append({"name": name, "point": [round(value, 3) for value in point], "kind": category})
+        return True
+
+    for category in ("medical", "shelter", "transit"):
+        limit = 2 if category == "medical" else 1
+        matches = sorted((site for site in facilities if site.category == category),
+                         key=lambda site: (site.name.startswith("Mapped "), site.road_offset_m, site.id))
+        for site in matches:
+            if add(site.name, site.grid_point, category):
+                limit -= 1
+                if limit == 0:
+                    break
+    available = 8
+    for name, (_, position) in sorted(choices.items(), key=lambda item: (*item[1][0], item[0])):
+        if add(name, position, "street"):
+            available -= 1
+            if available == 0:
+                break
+    return labels
+
+
+def embedded_advisories(pilot_id, area_name, scenario, frames, roads):
+    depths = np.asarray([frame["depth_cm"] for frame in frames])
+    advisories = []
+    for index, frame in enumerate(frames):
+        peaks = depths[index:].max(axis=0)
+        peak = float(peaks.max())
+        advisories.append(build_advisory(AdvisoryContext(
+            pilot_id, area_name, datetime.fromisoformat(frame["time"]), scenario, depth_level(peak), peak,
+            top_road_names(roads, peaks) if roads else [], [], archived=True,
+        ), "all"))
+    return advisories
+
+
 def map_data(
     elevation_path: Path,
     replay_path: Path,
@@ -212,6 +307,8 @@ def map_data(
     area: StudyArea = DEFAULT_STUDY_AREA,
     blocked_path: Path | None = None,
     observations_path: Path | None = None,
+    offline: bool = True,
+    facilities=None,
 ) -> dict:
     elevations, study_transform = load_study_elevations(elevation_path, area)
     baseline = read_replay(replay_path, elevations.shape, study_transform, area=area)
@@ -233,6 +330,7 @@ def map_data(
         "rows": elevations.shape[0],
         "columns": elevations.shape[1],
         "cell_size_m": study_transform.a,
+        "wgs84_bounds": map_bounds(study_transform, elevations.shape),
         "coordinates": [[round(lat, 5), round(lon, 5)] for lat, lon in zip(latitudes, longitudes)],
         "elevation_m": elevations.astype("float64").round(2).ravel().tolist(),
     }
@@ -255,20 +353,54 @@ def map_data(
                     key: report[key] for key in ("status", "observations_checked", "observations_matched")
                 }
         data["validation"] = validation
+    road_index = None
+    graph = None
     if roads_path:
         with roads_path.open(encoding="utf-8") as source:
-            data["roads"] = road_layer(
-                source, crs=STUDY_CRS, grid_transform=study_transform, shape=elevations.shape
-            )
+            osm = read_osm(source)
+        spatial = {"crs": STUDY_CRS, "grid_transform": study_transform, "shape": elevations.shape}
+        data["roads"] = project_road_layer(osm, **spatial)
+        if route_nodes:
+            graph = build_road_graph(osm, **spatial)
+        elif offline and facilities is None:
+            # Geometry-only ways can be drawn, but cannot snap a facility to a routable node.
+            routable_elements = [
+                item for item in osm["elements"] if item.get("type") != "way" or (
+                    isinstance(item.get("nodes"), list)
+                    and (item.get("geometry") is None or (
+                        isinstance(item["geometry"], list) and len(item["nodes"]) == len(item["geometry"])
+                    ))
+                )
+            ]
+            graph = build_road_graph({"elements": routable_elements}, **spatial)
+        if facilities is None and graph is not None:
+            facilities = extract_facilities(osm, elevations, graph, crs=STUDY_CRS, grid_transform=study_transform)
+        data["map_labels"] = map_labels(osm, facilities or (), grid_transform=study_transform, shape=elevations.shape)
+        if offline:
+            road_index = RoadIndex(elevations.shape, study_transform.a, graph, data["roads"])
     if route_nodes:
-        if roads_path is None:
+        if graph is None:
             raise ValueError("A route comparison needs OpenStreetMap road data.")
-        with roads_path.open(encoding="utf-8") as source:
-            graph = build_road_graph(
-                read_osm(source), crs=STUDY_CRS, grid_transform=study_transform, shape=elevations.shape
-            )
         scenarios = [data["frames"], *(value["frames"] for value in comparisons.values())]
         data["routes"] = route_comparison(graph, *route_nodes, scenarios)
+    if offline:
+        pilot_id = next((key for key, candidate in STUDY_AREAS.items() if candidate == area), "")
+        audit = build_pilot_audit(pilot_id, area.name, {"baseline": baseline, **comparisons}, replay_path,
+                                  observations_path=observations_path)
+        data["offline_validation"] = validation_payload([audit])
+        data["offline_advisories"] = {}
+        data["offline_drivers"] = {}
+        for key, payload, source in (
+            ("baseline", baseline, replay_path), ("network", comparisons.get("network"), comparison_path),
+            ("blocked", comparisons.get("blocked"), blocked_path),
+        ):
+            if payload is None:
+                continue
+            data["offline_advisories"][key] = embedded_advisories(pilot_id, area.name, key, payload["frames"], road_index)
+            frames = read_drivers(source, elevations.shape, [frame["time"] for frame in payload["frames"]],
+                                  payload["solver_version"])
+            if frames:
+                data["offline_drivers"][key] = frames
     return data
 
 
@@ -276,7 +408,9 @@ def render_map_html(
     data: dict, *, pilot_links: dict[str, str] | None = None, current_pilot: str | None = None,
 ) -> str:
     template = TEMPLATE.read_text(encoding="utf-8")
-    template = template.replace("__REPLAY_STYLE__", STYLE.read_text(encoding="utf-8"), 1)
+    template = template.replace("__THEME_BOOTSTRAP__", TEMPLATE.with_name("theme_bootstrap.js").read_text(encoding="utf-8"), 1)
+    template = template.replace("__REPLAY_STYLE__", "@layer legacy {\n" + STYLE.read_text(encoding="utf-8")
+                                + "\n}\n" + THEME.read_text(encoding="utf-8"), 1)
     forecast = bool(data.get("forecast_issued_at_utc"))
     template = template.replace("__RUN_TITLE__", "flood forecast scenario" if forecast else "flood replay")
     template = template.replace("__RUN_LABEL__", "Forecast scenario" if forecast else "Historical replay")
@@ -288,12 +422,26 @@ def render_map_html(
         links = []
         for path, name in pilot_links.items():
             current = ' aria-current="page"' if path == current_pilot else ""
-            links.append(f'<a href="{escape(path, quote=True)}"{current}>{escape(name)}</a>')
+            subtitle = PILOT_SUBTITLES.get(path.rstrip("/").rsplit("/", 1)[-1])
+            detail = f'<span class="pilot-subtitle"> · {escape(subtitle)}</span>' if subtitle and data.get("wgs84_bounds") else ""
+            links.append(f'<a href="{escape(path, quote=True)}"{current}>{escape(name)}{detail}</a>')
         nav = '<nav aria-label="Choose a city">' + " ".join(links) + "</nav>"
     template = template.replace("__PILOT_NAV__", nav, 1)
     script = ROUTE_PICKER.read_text(encoding="utf-8") if data.get("live_routes") else ""
+    city_id = {"kurla": "mumbai", "pune": "pune", "pcmc": "pcmc"}.get(data.get("pilot_id"))
+    if city_id is None and current_pilot:
+        city_id = {"kurla": "mumbai", "pune": "pune", "pcmc": "pcmc"}.get(current_pilot.rstrip("/").split("/")[-1])
+    if city_id is None:
+        city_id = next(({"kurla": "mumbai"}.get(key, key) for key, area in STUDY_AREAS.items()
+                        if area.name == data.get("study_area")), None)
+    if city_id:
+        data = {**data, "official_helplines": official_helplines(city_id)}
     encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
-    return template.replace("__ROUTE_PICKER_JS__", script, 1).replace("__REPLAY_DATA__", encoded, 1)
+    assets = "\n".join(asset.read_text(encoding="utf-8") for asset in VIEWER_ASSETS)
+    live_module = '<script type="module">' + Path(__file__).with_name("maplibre_view.js").read_text(encoding="utf-8") + "</script>" if data.get("live_routes") else ""
+    return (template.replace("__LIVE_MAP_MODULE__", live_module)
+            .replace("__ROUTE_PICKER_JS__", script, 1)
+            .replace("__VIEWER_ASSETS__", assets, 1).replace("__REPLAY_DATA__", encoded, 1))
 
 
 def main() -> None:
@@ -321,7 +469,7 @@ def main() -> None:
         output_kind = "drainage_comparison"
     output_path = args.output or Path(f"outputs/{args.area}_{output_kind}.html")
     protected = (elevation_path, replay_path, args.compare_replay, args.blocked_replay, args.roads,
-                 args.observations, TEMPLATE, STYLE, ROUTE_PICKER)
+                 args.observations, TEMPLATE, STYLE, THEME, ROUTE_PICKER, *VIEWER_ASSETS)
     if any(path and output_path.resolve() == path.resolve() for path in protected):
         parser.error("The map output must differ from its inputs.")
     try:

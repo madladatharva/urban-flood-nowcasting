@@ -1,10 +1,27 @@
-"""Simulate rain and drainage across a small synthetic terrain grid."""
+"""Route surface water with sub-stepped Manning flow and a water balance."""
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from math import isfinite
+from math import ceil, fsum, isfinite, sqrt
+
+import numpy as np
 
 from storm_network import DrainageNetwork
+
+SOLVER_VERSION = "manning-1"
+DEFAULT_SUBSTEP_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class CellDrivers:
+    """Interval totals in millimetres, flattened in row-major grid order."""
+
+    rain_mm: float
+    infiltrated_mm: tuple[float, ...]
+    net_runoff_mm: tuple[float, ...]
+    drain_intake_mm: tuple[float, ...]
+    drain_overflow_mm: tuple[float, ...]
+    pump_removed_mm: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -20,6 +37,13 @@ class GridStep:
     overflow_l: float = 0.0
     upstream_l: float = 0.0
     downstream_l: float = 0.0
+    infiltrated_litres: float = 0.0
+    balance_error_l: float = 0.0
+    drivers: CellDrivers | None = None
+    pump_discharge_litres: float = 0.0
+    junction_peak_storage_litres: tuple[float, ...] = ()
+    junction_overflow_litres: tuple[float, ...] = ()
+    junction_first_overflow_seconds: tuple[float | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,7 +93,7 @@ def _boundary_volumes(
 
 
 def _outlet_limits(
-    outlets: Sequence[BoundaryOutlet], rows: int, columns: int, cell_area_m2: float, step_minutes: float,
+    outlets: Sequence[BoundaryOutlet], rows: int, columns: int, cell_area_m2: float,
 ) -> dict[int, tuple[float, float]]:
     limits = {}
     for outlet in outlets:
@@ -78,51 +102,49 @@ def _outlet_limits(
         if cell in limits:
             raise ValueError(f"Downstream outlet cell ({row}, {column}) is listed more than once.")
         crest_volume_l = outlet.crest_depth_cm * cell_area_m2 * 10
-        capacity_l = outlet.max_flow_m3s * step_minutes * 60 * 1000
-        if any(not isfinite(volume) or volume < 0 for volume in (crest_volume_l, capacity_l)):
+        capacity_lps = outlet.max_flow_m3s * 1000
+        if any(not isfinite(volume) or volume < 0 for volume in (crest_volume_l, capacity_lps)):
             raise ValueError("Downstream outlet depths, rates and volumes must be finite and nonnegative.")
-        limits[cell] = (crest_volume_l, capacity_l)
+        limits[cell] = (crest_volume_l, capacity_lps)
     return limits
 
 
 def _route_water(
-    available_l: list[float],
-    ground_m: list[float],
-    neighbours: list[tuple[int, int]],
-    cell_area_m2: float,
-) -> list[float]:
-    requested_out_l = [0.0] * len(available_l)
-    transfers = []
+    available_l: np.ndarray, ground_m: np.ndarray, first: np.ndarray, second: np.ndarray,
+    width_over_roughness: np.ndarray, cell_area_m2: float, seconds: float,
+) -> np.ndarray:
+    cell_size_m = sqrt(cell_area_m2)
     litres_per_metre = 1000 * cell_area_m2
-    for first, second in neighbours:
-        ground_gap_m = ground_m[first] - ground_m[second]
-        water_gap_l = available_l[first] - available_l[second]
-        # Equalizing a pair would move half its surface gap. Allow a
-        # quarter of that per edge because a cell can have four neighbours.
-        requested_l = (ground_gap_m * litres_per_metre + water_gap_l) / 8
-        if requested_l > 0:
-            source, target = first, second
-        elif requested_l < 0:
-            source, target = second, first
-            requested_l = -requested_l
-        else:
-            continue
-        if available_l[source] > 0:
-            requested_out_l[source] += requested_l
-            transfers.append((source, target, requested_l))
+    depth = available_l / litres_per_metre
+    head_difference = (ground_m[first] - ground_m[second]) + (depth[first] - depth[second])
+    source = np.where(head_difference > 0, first, second)
+    target = np.where(head_difference > 0, second, first)
+    gap = np.abs(head_difference)
+    flow_depth = np.where(depth[source] > 1e-4, depth[source], 0.0)
+    discharge = width_over_roughness * flow_depth ** (5 / 3) * np.sqrt(gap / cell_size_m)
+    requested = np.minimum(discharge * seconds * 1000, gap * litres_per_metre / 8)
 
-    # Plan all transfers from the same snapshot. Scale requests from a cell
-    # together when the neighbours are asking for more water than it has.
-    outgoing_l = [min(water, demand) for water, demand in zip(available_l, requested_out_l)]
-    routed_l = [water - out for water, out in zip(available_l, outgoing_l)]
-    for source, target, requested_l in transfers:
-        share = requested_l / requested_out_l[source]
-        routed_l[target] += share * outgoing_l[source]
-    return routed_l
+    # Cap each source once, then distribute that volume proportionally.
+    demand = np.bincount(source, weights=requested, minlength=available_l.size)
+    outgoing = np.minimum(available_l, demand)
+    share = np.divide(requested, demand[source], out=np.zeros_like(requested), where=demand[source] > 0)
+    incoming = np.bincount(target, weights=share * outgoing[source], minlength=available_l.size)
+    return available_l - outgoing + incoming
+
+
+def _cell_parameters(values, shape, default, name, *, minimum=0, maximum=np.inf, positive=False):
+    grid = np.full(shape, default, dtype=float) if values is None else np.asarray(values, dtype=float)
+    if grid.shape != shape:
+        raise ValueError(f"{name} must have the same shape as elevations_m")
+    if not np.isfinite(grid).all() or (grid < minimum).any() or (grid > maximum).any():
+        raise ValueError(f"{name} contains invalid values")
+    if positive and (grid == 0).any():
+        raise ValueError(f"{name} must be greater than zero")
+    return grid.ravel()
 
 
 def simulate_grid(
-    elevations_m: Sequence[Sequence[float]],
+    elevations_m: Sequence[Sequence[float]] | np.ndarray,
     rainfall_mm_per_step: Iterable[float],
     *,
     cell_area_m2: float,
@@ -131,36 +153,39 @@ def simulate_grid(
     network: DrainageNetwork | None = None,
     boundary_inflows: Sequence[BoundaryInflow] = (),
     boundary_outlets: Sequence[BoundaryOutlet] = (),
+    substep_seconds: float = DEFAULT_SUBSTEP_SECONDS,
+    impervious_fraction: Sequence[Sequence[float]] | np.ndarray | None = None,
+    infiltration_rate_mm_per_hr: Sequence[Sequence[float]] | np.ndarray | None = None,
+    manning_n: Sequence[Sequence[float]] | np.ndarray | None = None,
+    pumps: Sequence[tuple[int, int, float]] = (),
 ) -> list[GridStep]:
-    """Start dry, add rain and edge inflow, route once, then apply outlets and drains."""
-    if not elevations_m or not elevations_m[0]:
+    """Start dry and report one water balance per supplied rainfall amount."""
+    terrain = np.asarray(elevations_m, dtype=float)
+    if terrain.ndim != 2 or not terrain.size:
         raise ValueError("elevations_m must be a nonempty rectangular grid")
-    rows, columns = len(elevations_m), len(elevations_m[0])
-    if any(len(row) != columns for row in elevations_m):
-        raise ValueError("elevations_m must be a nonempty rectangular grid")
-    ground_m = [height for row in elevations_m for height in row]
-    if any(not isfinite(height) for height in ground_m):
+    rows, columns = shape = terrain.shape
+    ground_m = terrain.ravel()
+    if not np.isfinite(ground_m).all():
         raise ValueError("elevations must be finite")
     if not isfinite(cell_area_m2) or cell_area_m2 <= 0:
         raise ValueError("cell_area_m2 must be finite and greater than zero")
     if not isfinite(step_minutes) or step_minutes <= 0:
         raise ValueError("step_minutes must be finite and greater than zero")
-
+    if not isfinite(substep_seconds) or substep_seconds <= 0:
+        raise ValueError("substep_seconds must be finite and greater than zero")
+    interval_seconds = step_minutes * 60
+    if not isfinite(interval_seconds):
+        raise ValueError("The rainfall interval is too large.")
+    substeps = ceil(interval_seconds / substep_seconds)
+    impervious = _cell_parameters(impervious_fraction, shape, 1, "impervious_fraction", maximum=1)
+    infiltration = _cell_parameters(infiltration_rate_mm_per_hr, shape, 0, "infiltration_rate_mm_per_hr")
+    infiltration_lps = (1 - impervious) * infiltration * cell_area_m2 / 3600
+    roughness = _cell_parameters(manning_n, shape, 0.025, "manning_n", positive=True)
     if network is not None:
         if drain_capacity_lph is not None:
             raise ValueError("Choose either a drainage network or independent inlet sinks.")
         network.validate(rows, columns)
-    if drain_capacity_lph is None:
-        drain_limits_l = [0.0] * len(ground_m)
-    else:
-        if len(drain_capacity_lph) != rows or any(
-            len(row) != columns for row in drain_capacity_lph
-        ):
-            raise ValueError("drain_capacity_lph must have the same shape as elevations_m")
-        capacities_lph = [rate for row in drain_capacity_lph for rate in row]
-        if any(not isfinite(rate) or rate < 0 for rate in capacities_lph):
-            raise ValueError("drain capacities must be finite and nonnegative")
-        drain_limits_l = [rate * (step_minutes / 60) for rate in capacities_lph]
+    drain_lps = _cell_parameters(drain_capacity_lph, shape, 0, "drain_capacity_lph") / 3600
 
     boundary_volumes = {}
     if boundary_inflows:
@@ -168,63 +193,110 @@ def simulate_grid(
         boundary_volumes = _boundary_volumes(
             boundary_inflows, rows, columns, len(rainfall_mm_per_step), step_minutes,
         )
-
-    outlet_limits = _outlet_limits(boundary_outlets, rows, columns, cell_area_m2, step_minutes)
-
-    # Visit every shared edge once. Only configured outlets cross the outer boundary.
-    neighbours = []
-    for row in range(rows):
-        for column in range(columns):
-            cell = row * columns + column
-            if column + 1 < columns:
-                neighbours.append((cell, cell + 1))
-            if row + 1 < rows:
-                neighbours.append((cell, cell + columns))
-
-    stored_l = [0.0] * len(ground_m)
-    junctions_l = [0.0] * len(network.junctions) if network is not None else []
+    outlet_limits = _outlet_limits(boundary_outlets, rows, columns, cell_area_m2)
+    pump_rates = {}
+    for row, col, rate in pumps:
+        if type(row) is not int or type(col) is not int or not (0 <= row < rows and 0 <= col < columns):
+            raise ValueError("Pump coordinates must be inside the grid.")
+        if isinstance(rate, bool) or not isfinite(rate) or rate <= 0:
+            raise ValueError("Pump capacity must be positive and finite.")
+        cell = row * columns + col
+        pump_rates[cell] = pump_rates.get(cell, 0.0) + rate
+    indexes = np.arange(ground_m.size).reshape(shape)
+    first = np.concatenate((indexes[:, :-1].ravel(), indexes[:-1, :].ravel()))
+    second = np.concatenate((indexes[:, 1:].ravel(), indexes[1:, :].ravel()))
+    width_over_roughness = sqrt(cell_area_m2) / ((roughness[first] + roughness[second]) / 2)
+    stored_l = np.zeros(ground_m.size)
+    junction_cells = [node.row * columns + node.column for node in network.junctions] if network else []
+    junctions_l = [0.0] * len(junction_cells)
     steps = []
-    for step, rain_mm in enumerate(rainfall_mm_per_step, start=1):
+    for step, rain_mm in enumerate(rainfall_mm_per_step):
         if not isfinite(rain_mm) or rain_mm < 0:
-            raise ValueError(f"rainfall at step {step} must be finite and nonnegative")
+            raise ValueError(f"rainfall at step {step + 1} must be finite and nonnegative")
         rain_per_cell_l = rain_mm * cell_area_m2
-        available_l = [water + rain_per_cell_l for water in stored_l]
-        upstream_l = 0.0
-        for cell, volumes in boundary_volumes.items():
-            volume_l = volumes[step - 1]
-            available_l[cell] += volume_l
-            upstream_l += volume_l
-        routed_l = _route_water(available_l, ground_m, neighbours, cell_area_m2)
-        downstream_l = 0.0
-        for cell, (crest_volume_l, capacity_l) in outlet_limits.items():
-            released_l = min(max(0.0, routed_l[cell] - crest_volume_l), capacity_l)
-            routed_l[cell] -= released_l
-            downstream_l += released_l
-        if network is not None:
-            drainage = network.step(routed_l, junctions_l, columns=columns, step_minutes=step_minutes)
-            stored_l = drainage.surface_l
-            junctions_l = drainage.junctions_l
-            outflow_l = drainage.outfall_l
-            overflow_l = drainage.overflow_l
-        else:
-            drained_l = [min(water, limit) for water, limit in zip(routed_l, drain_limits_l)]
-            stored_l = [water - drained for water, drained in zip(routed_l, drained_l)]
-            outflow_l = sum(drained_l)
-            overflow_l = 0.0
-        depths_cm = tuple(
-            tuple(water / cell_area_m2 / 10 for water in stored_l[start:start + columns])
-            for start in range(0, len(stored_l), columns)
-        )
+        inflows = {cell: volumes[step] for cell, volumes in boundary_volumes.items()}
+        previous_storage = fsum(stored_l) + fsum(junctions_l)
+        infiltrated = np.zeros_like(stored_l)
+        net_runoff = np.zeros_like(stored_l)
+        drain_intake = np.zeros_like(stored_l)
+        drain_overflow = np.zeros_like(stored_l)
+        pump_removed = np.zeros_like(stored_l)
+        junction_peak_l = junctions_l.copy()
+        junction_overflow_l = [0.0] * len(junction_cells)
+        first_overflow_seconds = [None] * len(junction_cells)
+        downstream_l = outflow_l = 0.0
+        for index in range(substeps):
+            seconds = min(substep_seconds, interval_seconds - index * substep_seconds)
+            fraction = seconds / interval_seconds
+            available = stored_l + rain_per_cell_l * fraction
+            for cell, volume in inflows.items():
+                available[cell] += volume * fraction
+                net_runoff[cell] += volume * fraction
+
+            absorbed = np.minimum(available, infiltration_lps * seconds)
+            available -= absorbed
+            infiltrated += absorbed
+            routed = _route_water(available, ground_m, first, second, width_over_roughness, cell_area_m2, seconds)
+            net_runoff += routed - available
+            for cell, (crest, rate_lps) in outlet_limits.items():
+                released = min(max(0.0, routed[cell] - crest), rate_lps * seconds)
+                routed[cell] -= released
+                net_runoff[cell] -= released
+                downstream_l += released
+
+            if network is not None:
+                drainage = network.step(routed.tolist(), junctions_l, columns=columns, step_minutes=seconds / 60)
+                stored_l = np.asarray(drainage.surface_l)
+                junctions_l = drainage.junctions_l
+                outflow_l += drainage.outfall_l
+                drain_intake[junction_cells] += drainage.intake_by_junction_l
+                drain_overflow[junction_cells] += drainage.overflow_by_junction_l
+                for node, overflow in enumerate(drainage.overflow_by_junction_l):
+                    junction_peak_l[node] = max(junction_peak_l[node], junctions_l[node])
+                    junction_overflow_l[node] += overflow
+                    if overflow > 0 and first_overflow_seconds[node] is None:
+                        first_overflow_seconds[node] = step * interval_seconds + index * substep_seconds + seconds
+            else:
+                captured = np.minimum(routed, drain_lps * seconds)
+                stored_l = routed - captured
+                drain_intake += captured
+                outflow_l += fsum(captured)
+
+            # Take water from the surface after any drainage surcharge returns to it.
+            for cell, rate in pump_rates.items():
+                removed = min(stored_l[cell], rate * seconds)
+                stored_l[cell] -= removed
+                pump_removed[cell] += removed
+
+        surface_total = fsum(stored_l)
+        junction_total = fsum(junctions_l)
+        infiltrated_total = fsum(infiltrated)
+        rain_total = rain_per_cell_l * ground_m.size
+        upstream_l = fsum(inflows.values())
+        pump_total = fsum(pump_removed)
+        balance_error = fsum((
+            previous_storage, rain_total, upstream_l, -surface_total, -junction_total,
+            -infiltrated_total, -downstream_l, -outflow_l, -pump_total,
+        ))
         steps.append(GridStep(
-            elapsed_minutes=step * step_minutes,
-            rain_l=rain_per_cell_l * len(ground_m),
+            elapsed_minutes=(step + 1) * step_minutes,
+            rain_l=rain_total,
             drained_l=outflow_l,
-            stored_l=sum(stored_l),
-            depth_cm=depths_cm,
-            network_stored_l=sum(junctions_l),
-            overflow_l=overflow_l,
+            stored_l=surface_total,
+            depth_cm=tuple(map(tuple, (stored_l / (10 * cell_area_m2)).reshape(shape).tolist())),
+            network_stored_l=junction_total,
+            overflow_l=fsum(drain_overflow),
             upstream_l=upstream_l,
             downstream_l=downstream_l,
+            infiltrated_litres=infiltrated_total,
+            balance_error_l=balance_error,
+            pump_discharge_litres=pump_total,
+            junction_peak_storage_litres=tuple(junction_peak_l),
+            junction_overflow_litres=tuple(junction_overflow_l),
+            junction_first_overflow_seconds=tuple(first_overflow_seconds),
+            drivers=CellDrivers(rain_mm, *(tuple((values / cell_area_m2).tolist()) for values in (
+                infiltrated, net_runoff, drain_intake, drain_overflow, pump_removed,
+            ))),
         ))
     return steps
 

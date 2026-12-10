@@ -1,0 +1,65 @@
+city,id,name,lat,lon,kind,source,category,zone
+mumbai,colaba,Colaba,18.915091,72.8259691,locality,https://www.openstreetmap.org/node/1640184983,locality,A Ward
+mumbai,marine_drive,Marine Drive,18.9309541,72.8225315,locality,https://www.openstreetmap.org/way/22846055,locality,A Ward
+mumbai,worli,Worli,19.0117388,72.8178706,locality,https://www.openstreetmap.org/node/674855624,locality,G/S Ward
+mumbai,lower_parel,Lower Parel,19.0029881,72.8303219,locality,https://www.openstreetmap.org/node/674751026,locality,G/S Ward
+mumbai,dadar_tt,Dadar TT,19.0158124,72.8461937,chokepoint,https://www.openstreetmap.org/way/102176163,low_lying_junction,F/N Ward
+mumbai,hindmata,Hindmata,19.0073426,72.8409842,chokepoint,https://www.openstreetmap.org/way/102170846,low_lying_junction,F/S Ward
+mumbai,sion,Sion,19.0465213,72.8632834,locality,https://www.openstreetmap.org/node/2663263713,river_corridor,F/N Ward
+mumbai,matunga,Matunga,19.0274356,72.8501467,locality,https://www.openstreetmap.org/node/4264457295,locality,F/N Ward
+mumbai,kurla,Kurla,19.0652797,72.8793805,locality,https://www.openstreetmap.org/node/2663447640,river_corridor,L Ward
+mumbai,bandra,Bandra,19.0549792,72.8402203,locality,https://www.openstreetmap.org/node/2630075000,locality,H/W Ward
+mumbai,santacruz,Santacruz,19.0815223,72.8417565,locality,https://www.openstreetmap.org/node/213030714,locality,H/E Ward
+mumbai,milan_subway,Milan Subway,19.0904223,72.843056,chokepoint,https://www.openstreetmap.org/way/39532540,underpass,H/E Ward
+mumbai,andheri_subway,Andheri Subway · west approach,19.1275754,72.8472064,chokepoint,https://www.openstreetmap.org/node/1936499564,underpass,K/W Ward
+mumbai,jogeshwari,Jogeshwari,19.136394,72.8373817,locality,https://www.openstreetmap.org/node/702054821,locality,K/W Ward
+mumbai,goregaon,Goregaon,19.1648688,72.8495492,locality,https://www.openstreetmap.org/node/3347034961,locality,P/S Ward
+mumbai,malad,Malad,19.1867193,72.8485884,locality,https://www.openstreetmap.org/node/3347034598,locality,P/N Ward
+mumbai,kandivali,Kandivali,19.2041136,72.8517376,locality,https://www.openstreetmap.org/node/3347023609,locality,R/S Ward
+mumbai,borivali,Borivali,19.229068,72.8573628,locality,https://www.openstreetmap.org/node/3347009325,locality,R/C Ward
+mumbai,chembur,Chembur,19.054818,72.8979713,locality,https://www.openstreetmap.org/node/632314632,locality,M/W Ward
+mumbai,ghatkopar,Ghatkopar,19.0842323,72.918635,locality,https://www.openstreetmap.org/node/245668988,locality,N Ward
+mumbai,powai,Powai,19.1187195,72.9073476,locality,https://www.openstreetmap.org/node/4759418251,locality,S Ward
+mumbai,mulund,Mulund,19.1721366,72.9566971,locality,https://www.openstreetmap.org/node/1643351703,locality,T Ward
+pune,shivajinagar,Shivajinagar,18.5294586,73.8478247,locality,https://www.openstreetmap.org/node/1229128806,locality,Shivajinagar–Ghole Road ward area
+pune,swargate,Swargate,18.5006768,73.8586255,locality,https://www.openstreetmap.org/node/245646553,low_lying_junction,Bhavani Peth ward area
+pune,sinhagad_road,Sinhagad Road,18.4561581,73.7990071,chokepoint,https://www.openstreetmap.org/way/22841849,river_corridor,Sinhagad Road ward area
+pune,kothrud,Kothrud,18.5038889,73.807673,locality,https://www.openstreetmap.org/node/2194045720,locality,Kothrud–Bavdhan ward area
+pune,karve_nagar,Karve Nagar,18.4894205,73.821347,locality,https://www.openstreetmap.org/node/3645664490,locality,Warje–Karve Nagar ward area
+pune,warje,Warje,18.4820444,73.8001705,locality,https://www.openstreetmap.org/node/1224043292,locality,Warje–Karve Nagar ward area
+pune,baner,Baner,18.5589937,73.7845232,locality,https://www.openstreetmap.org/node/6616602606,river_corridor,Aundh–Baner ward area
+pune,aundh,Aundh,18.5618834,73.8101957,locality,https://www.openstreetmap.org/node/245648364,locality,Aundh–Baner ward area
+pune,deccan,Deccan Gymkhana · FC Road area,18.5158926,73.84116,locality,https://www.openstreetmap.org/node/674076717,locality,Shivajinagar–Ghole Road ward area
+pune,camp,Camp · MG Road,18.5139238,73.8787996,locality,https://www.openstreetmap.org/way/52768476,locality,Camp / Cantonment area
+pune,koregaon_park,Koregaon Park,18.5377173,73.8929915,locality,https://www.openstreetmap.org/node/9121850286,locality,Dhole Patil Road ward area
+pune,sangamwadi,Sangamwadi,18.5409571,73.8642171,locality,https://www.openstreetmap.org/node/518295340,river_corridor,Dhole Patil Road ward area
+pune,yerwada,Yerwada,18.5586854,73.8954953,locality,https://www.openstreetmap.org/node/12866376981,river_corridor,Yerwada–Kalas–Dhanori ward area
+pune,viman_nagar,Viman Nagar,18.5703877,73.9133336,locality,https://www.openstreetmap.org/node/12866376980,locality,Nagar Road–Wadgaonsheri ward area
+pune,kharadi,Kharadi,18.5512763,73.9416575,locality,https://www.openstreetmap.org/node/1796628053,locality,Nagar Road–Wadgaonsheri ward area
+pune,hadapsar,Hadapsar,18.5007741,73.9379146,locality,https://www.openstreetmap.org/node/2280623602,locality,Hadapsar–Mundhwa ward area
+pune,kondhwa,Kondhwa,18.4779905,73.8940627,locality,https://www.openstreetmap.org/node/1998625324,locality,Kondhwa–Wanwadi ward area
+pune,katraj,Katraj,18.4536792,73.8563196,locality,https://www.openstreetmap.org/node/245645249,low_lying_junction,Dhankawadi–Sahakarnagar ward area
+pune,vishrantwadi,Vishrantwadi,18.57263,73.87825,locality,https://www.openstreetmap.org/node/5027441894,locality,Yerwada–Kalas–Dhanori ward area
+pune,dhanori,Dhanori,18.5906707,73.8913189,locality,https://www.openstreetmap.org/node/1226589191,locality,Yerwada–Kalas–Dhanori ward area
+pune,shankarshet_underpass,Shankarshet Road Underpass,18.500623,73.8579914,chokepoint,https://www.openstreetmap.org/way/480613539,underpass,Bhavani Peth ward area
+pune,mula_road_underpass,Mula Road Underpass,18.5449184,73.8520189,chokepoint,https://www.openstreetmap.org/way/210757923,underpass,Shivajinagar / Khadki boundary area
+pcmc,old_sangvi,Old Sangvi,18.574108,73.8203773,chokepoint,https://www.openstreetmap.org/node/1171659458,river_corridor,H zone office area
+pcmc,dapodi,Dapodi,18.5814473,73.8326856,locality,https://www.openstreetmap.org/node/2432308147,river_corridor,H zone office area
+pcmc,kasarwadi,Kasarwadi,18.6012765,73.8236984,locality,https://www.openstreetmap.org/node/691259917,river_corridor,H zone office area
+pcmc,pimpri,Pimpri,18.6134238,73.8029195,locality,https://www.openstreetmap.org/node/681267312,river_corridor,C zone office area
+pcmc,chinchwad,Chinchwad,18.6315806,73.7854601,locality,https://www.openstreetmap.org/node/681268678,river_corridor,B zone office area
+pcmc,akurdi,Akurdi,18.650614,73.7851758,locality,https://www.openstreetmap.org/node/7843127851,locality,A zone office area
+pcmc,nigdi,Nigdi,18.6607674,73.7778262,locality,https://www.openstreetmap.org/node/681316519,locality,A / F zone boundary area
+pcmc,pradhikaran,Pradhikaran,18.6592478,73.7717409,locality,https://www.openstreetmap.org/node/10566635071,locality,A zone office area
+pcmc,wakad,Wakad,18.6022495,73.7644454,locality,https://www.openstreetmap.org/node/1229121214,river_corridor,D zone office area
+pcmc,pimple_saudagar,Pimple Saudagar,18.5981553,73.7977661,locality,https://www.openstreetmap.org/node/4714951302,locality,D zone office area
+pcmc,pimple_gurav,Pimple Gurav,18.5874457,73.8213076,locality,https://www.openstreetmap.org/node/10854299708,locality,H zone office area
+pcmc,rahatani,Rahatani,18.6024826,73.7959899,locality,https://www.openstreetmap.org/node/10252853326,locality,D zone office area
+pcmc,thergaon,Thergaon,18.609275,73.7729374,locality,https://www.openstreetmap.org/node/1223071281,locality,G zone office area
+pcmc,bhosari,Bhosari,18.6210093,73.8501298,locality,https://www.openstreetmap.org/node/1226551292,locality,E zone office area
+pcmc,moshi,Moshi · Chimbali Bridge,18.6810554,73.8586486,chokepoint,https://www.openstreetmap.org/way/291296639,river_corridor,E zone office area
+pcmc,chikhali,Chikhali · CNG Pump Road,18.6642449,73.8266835,locality,https://www.openstreetmap.org/way/236178680,locality,F zone office area
+pcmc,ravet,Ravet,18.643269,73.7450557,locality,https://www.openstreetmap.org/node/3147833520,locality,B zone office area
+pcmc,hinjewadi_phase_1,Hinjewadi Phase 1,18.5910328,73.7352965,locality,https://www.openstreetmap.org/node/673316094,locality,Hinjewadi / PMRDA fringe
+pcmc,dange_chowk_underpass,Dange Chowk Underpass,18.6149754,73.7649312,chokepoint,https://www.openstreetmap.org/way/893001785,underpass,G zone office area
+pcmc,sangvi_phata_underpass,Sangvi Phata Underpass,18.5736238,73.8065225,chokepoint,https://www.openstreetmap.org/way/477872893,underpass,H zone office area

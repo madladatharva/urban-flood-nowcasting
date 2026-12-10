@@ -4,6 +4,55 @@ A project based on SIH26085 that aims to estimate where urban streets will flood
 
 See the [requirements checklist](docs/requirements.md) for the project scope and source links.
 
+## Launch the Maharashtra command center
+
+```sh
+.venv/bin/python demo.py
+```
+
+Open the [Command Overview](http://127.0.0.1:8001/) to compare the July benchmark across [Mumbai](http://127.0.0.1:8001/cities/mumbai/), [Pune](http://127.0.0.1:8001/cities/pune/) and [PCMC](http://127.0.0.1:8001/cities/pcmc/). The linked 30 m labs are [Kurla](http://127.0.0.1:8001/pilots/kurla/), [Sinhagad Rd](http://127.0.0.1:8001/pilots/pune/) and [Old Sangvi](http://127.0.0.1:8001/pilots/pcmc/). Live whole-city and Street Lab pages use MapLibre GL JS 6 with OpenFreeMap Liberty by default, plus Classic OSM, Esri satellite, Minimal Light and Dark Command. Choose **Offline Terrain** for local Copernicus elevation. If the basemap cannot load or WebGL2 is unavailable, the viewer opens the local terrain map automatically. Standalone replay exports load no external assets. [MapLibre v6](https://maplibre.org/maplibre-gl-js/docs/guides/v5-to-v6-migration-guide/) · [OpenFreeMap attribution and terms](https://openfreemap.org/#attribution) · [OSM Standard tile usage](https://operations.osmfoundation.org/policies/tiles/) · [Esri imagery and usage terms](https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer)
+
+For the five-minute professor demo, start at Overview, run Pune’s **2× Cloudburst** and compare Deccan → Aundh, then zoom in at Baner. Switch to Kurla to show multilingual alerts, hospital routing, a verified road closure and a virtual pump. Finish with **Audit & Methodology**. Rehearse with a separate database using `--reports-db <path> --fresh-db`, which clears reports only in the selected database. [Five-minute walkthrough and exact steps](docs/DEMO_WALKTHROUGH.md)
+
+Use the Sun/Moon button beside Audit to switch themes. The selection follows you across the command center. Dark Mode switches Streets or Minimal Light to Dark Command, while Classic OSM, Satellite and Offline Terrain stay selected. The same theme control works in standalone HTML exports.
+
+Run the browser layout audit with `.venv/bin/python verify_ui_layout.py`. It requires Node.js with Puppeteer available and uses Chrome (set `CHROME_PATH` for another executable). It starts its own demo with a temporary reports database and checks all seven pages at three viewport sizes in Light and Dark, plus the terrain fallback and the standalone export. The audit intercepts Classic OSM tile requests with a local fixture to avoid sending automated traffic to the public OSM tile service.
+
+## Build the citywide runs
+
+```sh
+.venv/bin/python city_data.py
+.venv/bin/python city_nowcast.py
+.venv/bin/python demo.py
+```
+
+The first command caches the South Mumbai Copernicus tile and the OSM arterial roads and facilities. Bring the Pune-region DEM and July GFS files from the earlier setup. The default city build writes GeoTIFFs, forcing and JSON metadata to `outputs/sprint7/cities/20240724T18Z_20240724T22Z/`. The demo loads that cache alongside its 30 m pilot labs. Pass `--city-run <folder>` to select another build. Running `route_server.py --forecast-run <folder>` by itself opens the legacy Kurla viewer at `/`. Add `--city-run <folder>` to enable the command center there. [Pune-region DEM](#replay-the-pune-and-pimpri-chinchwad-pilots) · [July GFS](#replay-an-archived-weather-model-forecast) · [OpenStreetMap data and ODbL](https://www.openstreetmap.org/copyright)
+
+| Method | City endpoint | Inputs and output |
+| --- | --- | --- |
+| GET | `/api/v1/cities` | Latest-frame rain, peak depth, land coverage and flagged arterial road length for Mumbai, Pune and PCMC. Average land rainfall covers all six intervals. |
+| GET | `/cities/{city}/api/v1/overview` | Optional ISO `time` and `sim_id`. Returns row-major depths in cm, a UTM grid transform, six-frame locality timelines and chokepoints. Sea and uncovered cells are `null`. |
+| GET | `/cities/{city}/api/v1/routes` | `start_locality` and `end_locality`, or four endpoint coordinates, or two OSM node IDs in `start` and `end`. Also accepts `time`, `sim_id` and `vehicle`. The alternatives are screened at that frame, with lookahead for remaining frames. |
+| GET | `/cities/{city}/api/v1/evacuate` | `lat` and `lon`, optional `time`, `vehicle` and `sim_id`. Returns a dry mapped hospital or shelter reachable on screened arterial links when one is available. |
+| POST | `/cities/{city}/api/v1/simulate` | JSON with `rainfall_multiplier` from 0.25 to 3 or six uniform `rainfall_mm` values. Optional `pumps` have `capacity_l_per_s` and either zero-based `row` and `col` or `lat` and `lon`. Use the returned `sim_id` to inspect or route against the result. |
+| POST | `/cities/{city}/api/v1/micro-zoom` | `{"locality_id":"baner"}` or latitude and longitude. Accepts `sim_id`, `rainfall_multiplier` (0.25–3) and up to four pumps in zero-based local grid coordinates. Returns six 30 m frames for a 900 m square with roads, facilities, water budgets and a final-frame comparison to the containing macro cell. |
+| GET | `/cities/{city}/api/v1/chokepoints`, `/cities/{city}/api/v1/triage` | Optional `time` and `sim_id`. The watchlist compares the exact cell with the maximum valid-land depth in the surrounding 3 × 3 window. Triage adds area, roads, facilities, priorities and verified contacts. |
+| GET | `/cities/{city}/api/v1/export.geojson` | Optional `time`, `sim_id` and `min_depth_cm` (default 10). Downloads WGS84 cell polygons and catalog points. |
+| GET | `/cities/{city}/api/v1/sitrep` | Optional `time`, `sim_id` and `format=json\|text`. Returns the city situation report with rainfall, operational impacts and methodology. |
+| GET | `/cities/{city}/api/v1/advisory` | Optional `time`, `locality_id`, `sim_id` and `lang=en\|mr\|hi\|all`. Includes a short, labelled model advisory and verified emergency contacts. |
+
+```sh
+curl 'http://127.0.0.1:8001/cities/pune/api/v1/routes?start_locality=kothrud&end_locality=hadapsar&vehicle=car&time=2024-07-25T01%3A00%3A00Z'
+```
+
+Mumbai uses 250 m cells. Pune and PCMC use 200 m cells. These domains use rectangular coverage without ward polygons. Each macro cell samples its containing 0.25° NOAA GFS cell. Two half-hour amounts are computed from each hourly accumulation change. **Fetch Live GFS** builds the Street Lab forecast in the background. The city grids then solve against the matching saved GRIB inputs. If an imported Street Lab run has no usable matching GFS files, the city screens show the saved city archive and label the difference. Supply `--gfs-dir`, `--cycle-utc` and `--start-utc` to prebuild another saved NOAA cycle, or `--imerg-dir` to use matching local single-cell IMERG series where available.
+
+The city solver starts dry and models surface flow, simplified infiltration, virtual pumps and coastal discharge. Pipe networks remain in the 30 m labs. Coast-connected low cells act as zero-stage sinks, with no tide or backwater. The land and roads flagged in the city overview use a 10 cm threshold. Locality status changes to caution at 5 cm and flooded at 15 cm. Bridge and tunnel road levels lack assessed depths and are excluded from screened alternatives. Locality points are OSM reference features. A chokepoint label marks a location to inspect. Confirm road conditions and facility access in the field.
+
+For operational triage, the watchlist uses 10 cm for caution and 20 cm for submergence. The city triage arterial total counts road segments in cells at or above 15 cm. Catalog ward and zone labels are operational references. Emergency contacts in the API carry links to their official sources. At 30 m, on-demand zooms use the containing macro cell's rainfall schedule and ground terrain. Non-coastal edges of the zoom are closed, so differences in peak depth reflect both local terrain and model boundaries. The output records whether an additional micro rainfall multiplier was applied.
+
+To export an existing 30 m pilot, use `/pilots/{id}/api/v1/export.geojson` (or `/api/v1/export.geojson` in single-pilot mode). Supply an exact `time` and optionally `scenario`, `sim_id` and `min_depth_cm` (default 5). The download includes modelled depths, available dominant drivers, illustrative stormwater junctions and active verified report markers. City and pilot exports use exact projected cell corners and include the WGS84 model grid footprint. A city grid can extend slightly beyond its nominal geographic rectangle at the edges.
+
 ## Run the first prototype
 
 Run `python3 simulation.py` from this directory. The script uses standard Python and synthetic rainfall to compare two storms on one street. It reports how much water enters, drains, and remains during each interval, along with the average depth in a fixed pool.
@@ -12,7 +61,7 @@ The street model starts dry, assumes all rain runs into the pool, and uses a fix
 
 Run `python3 terrain.py` to see water move between two neighbouring areas at different elevations. The second example follows one storm with a drain in the lower area. Each interval adds rainfall, moves water between the cells, and drains water from the lower cell. The model assumes level ground within each cell, instant redistribution, and a fixed drain capacity.
 
-Run `python3 grid.py` for a 3 × 3 terrain with a drain in the centre. It prints the water balance during the storm and a grid of final depths. This prototype uses synthetic uniform rainfall, a closed boundary, and a simplified rule for sharing water across neighbouring cells. Its timing has yet to be calibrated against real flow. Run `python3 -m unittest test_grid` to check the grid model.
+Run `.venv/bin/python grid.py` for a 3 × 3 terrain with a drain in the centre. It prints the interval water balance and final depths. The solver uses sub-stepped Manning transfers between orthogonal cells. Its timing has yet to be calibrated against measured flow. Run `.venv/bin/python -m unittest test_grid` to check the grid model.
 
 ## Run the real-terrain demo
 
@@ -29,6 +78,8 @@ curl --fail --location \
 ```
 
 Elevation source: Copernicus DEM GLO-30, 2021 release via AWS, tile N19 E072. [Licence and attribution terms](https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf#page=15). Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+
+When `data/<area>_osm_map.json` exists, the solver uses mapped footprints and buffered roads and railways to estimate fractional land cover. Pass `--roads` to use another extract. Unclassified cells use 75% impervious cover, Manning friction 0.035 and an 8 mm/h pervious infiltration rate. Without a map extract the solver uses a fully impervious surface. `--substep-seconds` sets the maximum internal step (60 seconds by default). Timed runs still write one depth band every 30 minutes. Each band includes `infiltrated_litres` and `balance_error_l`.
 
 ## Replay a Mumbai storm
 
@@ -162,7 +213,7 @@ These examples use assumed rates at edge cells near the mapped Mutha and Pavana 
   --output outputs/pcmc_outlet_map.html
 ```
 
-The depth layers record rain, upstream inflow, downstream discharge, storm-drain discharge, and surface and pipe storage in litres per interval. The maps show the inflow and outlet sources and the separate volumes. The outlet settings are illustrative. An event reconstruction needs measured upstream flows, downstream water levels or a calibrated relationship between water level and discharge, and a check against observed flooding.
+The depth layers record rain, infiltration, upstream inflow, downstream discharge, storm-drain discharge, and surface and pipe storage in litres per interval. The maps show the inflow and outlet sources and the separate volumes. The outlet settings are illustrative. An event reconstruction needs measured upstream flows, downstream water levels or a calibrated relationship between water level and discharge, and a check against observed flooding.
 
 ## Run a 0–3 hour forecast scenario
 
@@ -232,7 +283,7 @@ Add `--compare-drainage` to either forecast command. For the July example, run:
   --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
 ```
 
-This creates a folder ending in `_drainage`. Toggle **Use illustrative pipe network** on each map to compare the same rainfall with and without drains. The model can store water in junctions, discharge it through an outfall, and return excess water to the surface. The [Kurla layout](examples/kurla_illustrative_network.json), [Pune layout](examples/pune_illustrative_network.json), and [PCMC layout](examples/pcmc_illustrative_network.json) use assumed locations and capacities. The Pune and PCMC inlet cells were selected from modelled pooling in this example.
+This creates a folder ending in `_drainage`. Toggle **Use illustrative pipe network** on each map to compare the same rainfall with and without drains. The model can store water in junctions, discharge it through an outfall, and return excess water to the surface. The [Kurla layout](examples/kurla_illustrative_network.json), [Pune layout](examples/pune_illustrative_network.json), and [PCMC layout](examples/pcmc_illustrative_network.json) place assumed inlets near modelled low points. The flow and storage values are demonstration assumptions.
 
 Use `--compare-blockage` to add a third scenario:
 
@@ -241,7 +292,9 @@ Use `--compare-blockage` to add a third scenario:
   --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
 ```
 
-Open the index in the resulting `_blockage` folder. Under **Drainage scenario**, choose **No drains**, **Open illustrative network**, or **Blocked outfalls**. The blockage sets the pipe outlet capacities to zero from the first interval. Inlets, storage, internal pipe capacities, rain, and terrain stay fixed between the open and blocked networks. Water can still enter and move through pipes, fill their junctions, and return to the surface when storage fills.
+Open the index in the resulting `_blockage` folder. Under **Drainage scenario**, choose **No Drains**, **Open Drains**, or **Blocked Outfalls**. The blockage sets the pipe outlet capacities to zero from the first interval. Inlets, storage, internal pipe capacities, rain, and terrain stay fixed between the open and blocked networks. Water can still enter and move through pipes, fill their junctions, and return to the surface when storage fills.
+
+Use `--force` after changing a terrain or drainage input, the road extract or the HTML template. A successful rebuild replaces the generated run after all scenarios and maps are ready. `run.json` records the solver version, driver schema version and configured substep. Use `--output-root outputs/sprint1` to build beside an older archive for comparison.
 
 ## Use the local routing API
 
@@ -252,9 +305,19 @@ Open all three pilots from a single forecast folder created by `nowcast.py`:
   --forecast-run outputs/nowcasts/archive/20240724T18Z_20240724T22Z
 ```
 
-The viewer opens on the Kurla map. Choose **Mumbai**, **Pune**, or **PCMC** and move the timeline. Search a mapped street for the start or destination, or use **Pick on map** to place it directly. Search uses street names and road references in the selected pilot. A result selects a point on that street. **Try an example trip** loads a route within the selected pilot. Open **Model details** for the rainfall input, drainage scenarios and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
+The viewer opens on the Kurla map. Choose **Mumbai · Kurla**, **Pune · Sinhagad Rd**, or **PCMC · Old Sangvi** and move the timeline. **Citizen View** gives you shareable alerts, route and refuge screening, street-level depth charts, and community reports. **Municipal Command** shows priority hotspots, incident moderation, what-if interventions, and the printable dispatch brief. Open **Rainfall, water balance & provenance** for the input and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
+
+Drag to pan after zooming in with the wheel or map buttons. **Terrain** is the local backdrop. **Street Map** requests the visible OpenStreetMap tiles in the online viewer and falls back to terrain when any of those tiles fails. A newly exported standalone HTML file embeds the map, advisories, rainfall and street-depth charts, and available cell driver data. Live simulations and report submission require the server. [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
 
 For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where `<area>` is `kurla`, `pune`, or `pcmc`.
+
+`GET /api/v1/runs` lists saved runs, the active run, and the refresh state. In that list, a run's top-level rainfall total is the wettest pilot's total. Per-pilot values are in `pilots`. `POST /api/v1/runs/activate` takes `{"run_id":"archive"}` or another listed ID. `POST /api/v1/runs/fetch-live` accepts an empty JSON object or `{"force":true}` and starts a background job. Live forecasts are saved under `outputs/live_nowcasts/`. Pass `--runs-root` to discover additional runs. Switches preserve the shared report database and expire earlier what-if IDs. The admin token applies to report moderation.
+
+`GET /api/v1/validation` reports the active run’s solver settings, scenario peaks, recorded water-balance residuals, available GFS–IMERG comparisons, and field and citizen validation. For each pilot it checks local IMERG files named `data/<pilot>_imerg_YYYY-MM-DD.csv` covering the six required intervals. A missing reference or timed depth sample leaves the corresponding metrics empty. The same endpoint is available in single-pilot mode, and standalone exports embed a static audit.
+
+`GET /pilots/<area>/api/v1/advisory` takes a valid frame `time` and optional `scenario`, `sim_id`, `row` and `col`, and `include_reports` (default `true`). Set `lang=en`, `mr`, `hi`, or `all` to load all three advisory translations for instant switching. The response includes `share_text` for WhatsApp or SMS. Advisories can flag observed closures and explain modelled risk, including when the loaded event is an archived replay.
+
+For cell-level accounting, request `/pilots/<area>/api/v1/cell?row=23&column=16&time=2024-07-25T01:00:00Z&scenario=blocked`. In single-pilot mode the endpoint is `/api/v1/cell`. Row and column are zero-based and time is a frame end. The matching GeoTIFF sidecar `*.drivers.json` stores direct rain, infiltration, signed net surface and boundary flow, drainage intake, and drainage overflow in millimetres per interval. The API returns these five values for one cell. Net flow includes upstream inflow and downstream surface discharge. Older runs without sidecars can still serve routes and maps.
 
 Open **Forecast data status** to see the loaded rainfall source, availability time, forecast window, coverage, and street-depth validation status in each pilot. A window is marked **ended** as soon as its final time passes. The grouped API exposes this at `GET /api/v1/status`, and route responses include the selected run's window status. The panel describes the loaded run. Load a fresh run to update the rainfall and depth layers.
 
@@ -278,9 +341,39 @@ curl 'http://127.0.0.1:8000/api/v1/routes?start=7380517077&end=13394483489&time=
 
 The response includes the shortest route and the screened alternative as GeoJSON lines with distances in metres. When the two nodes are connected but no route passes the screen, `alternative` is `null`. The default scenario is `baseline`. Request one of the listed times with a UTC offset or `Z`. Stop the local server with Ctrl+C.
 
+Set `vehicle=pedestrian`, `two_wheeler`, `car`, or `emergency` to apply the model's 10, 15, 25, or 40 cm threshold. Omitting the parameter preserves the original 10 cm threshold and uses a 26 km/h baseline for ETA. The mode adjusts screening and ETA on the shared directed OSM road graph. Each path reports peak depth, risk and estimated travel time, with a lookahead for the recommended path over the remaining frames. The limits are simulation assumptions. Follow local directions and avoid floodwater.
+
+Turn on **Refuges** to see dry and wet candidates. To check the nearest reachable candidate, choose a start and select **Find Nearest Dry Hospital / Shelter**. `GET /api/v1/shelters` takes `time` and optional `scenario` and `vehicle`. `GET /api/v1/evacuate` also takes `start` and an optional `category` of `any`, `medical`, `shelter` or `high_ground`. Both endpoints use the pilot prefix in the grouped viewer. A destination must be below 5 cm in the selected frame to qualify for the search. Facilities are from the local OSM extract. High-ground points are modelled candidates chosen separately for each drainage scenario. Facility opening, capacity, access and official designation are unverified.
+
 Add `--viewer` to the server command to select your own trip. Search for each street or use **Pick on map** beside the start and destination. On the map, you can move from cell to cell with the arrow keys and select a nearby road point with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip. [Open the local map](http://127.0.0.1:8000/)
 
 For the Pune and PCMC replays, start the server with `.venv/bin/python route_server.py --area pune --viewer` or `.venv/bin/python route_server.py --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
+
+### Collect and review citizen reports
+
+In **Citizen View**, choose **Report Waterlogging Here** to use the inspected cell, or **Choose spot on map** to select a different spot. Pending reports add a caution to intersecting routes. A verified depth can only increase the depth used for screening. A verified road closure excludes the cell in every travel mode. In **Municipal Command**, **Resolve** and **Dismiss** remove that report's influence. Each moderation action refreshes the advisory, triage, routes, refuge searches and markers. The model check compares verified depth reports with the original model, including its wet-hit fraction and mean absolute depth error.
+
+Reports use a local SQLite file. Grouped mode defaults to `reports.sqlite3` inside the forecast run. Single-pilot mode defaults to `outputs/reports.sqlite3`. Forecast rebuilding replaces generated maps and preserves the report database. Use `--reports-db :memory:` for a disposable demo. Set `--admin-token` to require the same value in the viewer's moderation field or the API's `X-Admin-Token` header.
+
+| Method | Relative API path | Input |
+| --- | --- | --- |
+| GET | `reports` | Optional `status=all\|pending\|verified\|dismissed\|resolved` and ISO `time` |
+| POST | `reports` | JSON with `row` and `col` (zero-based), or WGS84 `lat` and `lon`, and `severity=ankle\|knee\|waist\|road_blocked`. Optional `note`, `reporter_name`, `reported_depth_cm`, `frame_time_utc`. |
+| POST | `reports/{id}/confirm` | Empty JSON object |
+| POST | `reports/{id}/moderate` | JSON with `status=verified\|dismissed\|resolved`, optional `officer` and `note` |
+| GET | `reports/summary` | Exact frame `time` and optional `scenario` |
+
+Use the same single-pilot or grouped API prefix as routing. A report without a frame applies throughout the loaded window for its pilot. Set `include_reports=false` on routes, evacuation or shelters for a model-only comparison. Depth comparisons use model depth minus reported depth. A closure without a depth contributes to the verified count and has no depth error.
+
+### Test interventions and prepare a municipal brief
+
+In the live viewer, choose a drainage scenario and open **Municipal Command**. Change the rainfall multiplier or drain clogging, or place up to six virtual pumps. **Run Live Simulation** switches the depth map, routes, refuge results and cell inspection to the experiment. **Reset** clears the experiment. The impact card measures the largest depth over all six frames and road metres at 10 cm or more in the final frame. The pump accounting records actual water removed.
+
+`POST /simulate` under a pilot's API prefix accepts `base_scenario`, `rainfall_multiplier` or six `rainfall_mm` amounts, `global_clog_pct`, optional `junction_clogs` by junction name or zero-based index, and `pumps` with `row`, `col` and `capacity_l_per_s`. A junction override scales its inlet and outgoing pipe. At 100% global clogging every inlet and pipe is sealed. To demonstrate surcharge, use the blocked-outfall scenario with open intakes or reopen individual upstream junctions via overrides. An experiment ID lasts until eviction from the 24-run cache or a server restart.
+
+`GET /triage` and `GET /dispatch` take a valid frame `time` and either a `scenario` or `sim_id`. Verified reports are included by default. `/dispatch?format=text` produces a copyable planning brief. The score and its component values are available in the triage response, and the bottleneck ranking covers the full event. Hotspots, transport cutoffs and pump estimates are modelled planning inputs. Confirm the field conditions and deployment details before use.
+
+The priority score assigns up to 40 points for depth, 15 for lead time, 15 for flagged roads within 90 m, 20 for facility proximity and 10 for a nearby verified report. After ranking, a hotspot suppresses other peaks within three cells. The pilot alert uses peak effective depth over the remaining frames and can rise to RED for a verified closure within 100 m of a mapped medical access road node.
 
 ## Check the forecast rainfall against satellite estimates
 

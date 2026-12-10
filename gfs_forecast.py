@@ -29,25 +29,30 @@ class ForecastUnavailable(ValueError):
     """NOAA has not made all the requested layers available."""
 
 
+def accumulation_bands(grid, cycle, valid):
+    if grid.driver != "GRIB" or grid.crs is None or not grid.crs.is_geographic or grid.res != (0.25, 0.25):
+        raise ValueError("Expected the regular NOAA GFS 0.25° geographic grid.")
+    bands = []
+    for band in grid.indexes:
+        tags = grid.tags(band)
+        if (
+            tags.get("GRIB_ELEMENT", "").startswith("APCP")
+            and tags.get("GRIB_SHORT_NAME") == "0-SFC"
+            and tags.get("GRIB_UNIT") == "[kg/(m^2)]"
+            and tags.get("GRIB_FORECAST_SECONDS") == "0"
+            and tags.get("GRIB_REF_TIME") == str(int(cycle.timestamp()))
+            and tags.get("GRIB_VALID_TIME") == str(int(valid.timestamp()))
+        ):
+            bands.append(band)
+    if not bands:
+        raise ValueError(f"No surface precipitation accumulated from the requested GFS cycle to {valid.isoformat()}.")
+    return bands
+
+
 def read_accumulation(data: bytes, cycle: datetime, valid: datetime) -> dict[str, Sample]:
     """Sample the accumulation from this cycle's start at each pilot centre."""
     with MemoryFile(data) as memory, memory.open() as grid:
-        if grid.driver != "GRIB" or grid.crs is None or not grid.crs.is_geographic or grid.res != (0.25, 0.25):
-            raise ValueError("Expected the regular NOAA GFS 0.25° geographic grid.")
-        bands = []
-        for band in grid.indexes:
-            tags = grid.tags(band)
-            if (
-                tags.get("GRIB_ELEMENT", "").startswith("APCP")
-                and tags.get("GRIB_SHORT_NAME") == "0-SFC"
-                and tags.get("GRIB_UNIT") == "[kg/(m^2)]"
-                and tags.get("GRIB_FORECAST_SECONDS") == "0"
-                and tags.get("GRIB_REF_TIME") == str(int(cycle.timestamp()))
-                and tags.get("GRIB_VALID_TIME") == str(int(valid.timestamp()))
-            ):
-                bands.append(band)
-        if not bands:
-            raise ValueError(f"No surface precipitation accumulated from the requested GFS cycle to {valid.isoformat()}.")
+        bands = accumulation_bands(grid, cycle, valid)
 
         samples = {}
         for area_id, area in STUDY_AREAS.items():

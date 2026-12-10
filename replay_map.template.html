@@ -5,15 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>__STUDY_AREA__ __RUN_TITLE__</title>
   <meta name="description" content="Explore modelled flood depths and compare routes within a study area.">
+  <meta name="flood-run-token" content="__ACTIVE_RUN_TOKEN__">
   <link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAXElEQVR4nGNgQALLrh//Tw3MgA1Qy3CsllDbcBRLaGU43JJBa4GAvQ0YU90CmMHomGgLcGnAZxg+Oaw+INWVyPpICiJiDR6N5NFIHo3k0UimENO+yqRLpU/LZgsAOwqHoNiZ8ZcAAAAASUVORK5CYII=">
+  <script>__THEME_BOOTSTRAP__</script>
   <style>__REPLAY_STYLE__</style>
 </head>
-<body>
+<body class="replay-page">
   <a class="skip-link" href="#map">Skip to map</a>
   <header class="masthead">
     <div class="shell masthead-inner">
-      <p class="brand"><span class="brand-mark" aria-hidden="true">≋</span>Urban Flood Nowcasting</p>
+      <p class="brand"><span class="brand-mark" aria-hidden="true">≋</span>Urban Flood Nowcast</p>
+      <div class="masthead-actions">
+        <div id="workspace-mode" class="segmented" role="group" aria-label="Workspace mode">
+          <button type="button" data-mode="citizen" aria-pressed="true">Citizen View</button>
+          <button type="button" data-mode="municipal" aria-pressed="false">Municipal Command</button>
+        </div>
+        <span id="alert-tier" aria-label="Modelled alert tier" class="alert-tier">—</span>
+      </div>
       __PILOT_NAV__
+    </div>
+    <div class="shell run-toolbar" aria-label="Data and methodology">
+      <div class="run-controls" id="run-controls" hidden>
+        <select id="run-switcher" aria-label="Data run" disabled><option>Loading data run…</option></select>
+        <button id="fetch-live" type="button"><span class="fetch-spinner" hidden aria-hidden="true"></span>Fetch Live GFS</button>
+      </div>
+      <button id="open-audit" class="text-button" type="button">Audit &amp; Methodology</button>
+      <button id="theme-toggle" type="button" aria-label="Dark mode" aria-pressed="false" hidden></button>
+      <p id="live-run-status" class="screen-reader-only" role="status" hidden></p>
     </div>
   </header>
   <main class="shell">
@@ -21,7 +39,7 @@
       <div>
         <p class="run-type" id="run-type">__RUN_LABEL__</p>
         <h1>__PILOT_HEADING__</h1>
-        <p class="window" id="event-date"></p>
+        <p class="window" id="event-date"></p><span id="native-scenario"></span>
       </div>
       <div class="run-meta">
         <p class="validation-label">Street-depth validation pending</p>
@@ -30,7 +48,66 @@
         <p class="note" id="validation-note" hidden></p>
       </div>
     </header>
+    <p id="dry-forecast-note" class="dry-forecast-note" hidden></p>
     <div class="layout">
+      <section class="map-workspace" aria-label="Pilot map and timeline">
+        <div class="scenario-bar"><span class="field-title">Drainage scenario</span>
+          <div class="segmented" id="scenario-pills" role="group" aria-label="Drainage scenario"></div>
+          <button type="button" id="active-sim-badge" hidden>Live What-If</button>
+        </div>
+      <figure class="map-panel" aria-labelledby="map-title">
+        <div class="map-heading">
+          <div class="map-heading-label">
+            <h2 id="map-title">Modelled water depth</h2>
+            <p class="note" id="study-extent"></p>
+          </div>
+          <a id="route-shortcut" class="map-link" href="#route-title" hidden>Compare a route <span aria-hidden="true">↘</span></a>
+        </div>
+        <div class="map-tools" aria-label="Map layers">
+          <label id="road-control"><input id="show-roads" type="checkbox" checked> Roads</label>
+          <label><input id="show-drains" type="checkbox" checked> Drains</label>
+          <label><input id="show-refuges" type="checkbox"> Refuges</label>
+          <label><input id="show-reports" type="checkbox" checked> Reports</label>
+          <label><input id="show-depth" type="checkbox" checked> Flood depth</label>
+          <label><input id="show-labels" type="checkbox" checked> Labels</label>
+          <label class="backdrop-control" for="map-backdrop"><span>Map backdrop</span>
+            <select id="map-backdrop"><option value="terrain">Offline Terrain</option></select>
+          </label>
+        </div>
+        <div class="map-viewport">
+          <div class="map">
+          <canvas id="map" width="900" height="900" tabindex="0"
+                  aria-label="Depth map. Use arrow keys to inspect a neighbouring cell."
+                  aria-describedby="map-caption"></canvas>
+          <span class="north" aria-hidden="true">↑<span>N</span></span>
+          </div>
+          <span class="scale" id="map-scale"></span>
+          <div class="zoom-tools" aria-label="Map zoom">
+            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button id="zoom-reset" type="button">Reset View</button>
+            <output id="zoom-level">1.0×</output>
+          </div>
+          <p id="pick-banner" role="status" hidden></p>
+          <div class="floating-legend"><span>Water depth · cm</span><ul id="legend" aria-label="Water depth colours"></ul></div>
+          <a id="tile-attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" hidden>© OpenStreetMap contributors</a>
+        </div>
+        <p class="note" id="tile-status" role="status"></p>
+
+        <figcaption class="map-footer">
+          <p class="note" id="map-caption">Select a spot on the map to see its depth.</p>
+          <ul id="road-legend" aria-label="Road markings" hidden>
+            <li><span class="road-line"></span>Mapped road</li>
+            <li><span class="road-line flagged"></span><span id="road-threshold"></span></li>
+            <li title="Bridge, tunnel or another road level"><span class="road-line unassessed"></span>Separate road level</li>
+          </ul>
+          <ul id="citizen-report-legend" aria-label="Citizen report markers" hidden>
+            <li><span class="report-marker pending"></span>Pending report</li>
+            <li><span class="report-marker verified"></span>Verified report</li>
+          </ul>
+
+        </figcaption>
+      </figure>
       <section class="time-panel" aria-labelledby="timeline-title">
         <div class="panel-heading">
           <h2 id="timeline-title">Replay time</h2>
@@ -45,52 +122,52 @@
             <div class="range-ends"><span id="first-time"></span><span id="last-time"></span></div>
           </div>
         </div>
-        <dl class="quick-readings">
-          <div><dt>Deepest water</dt><dd id="peak"></dd></div>
-          <div id="flagged-roads-row" hidden><dt>Roads flagged</dt><dd id="flagged-roads"></dd></div>
-        </dl>
+        <div class="timeline-ticks" id="timeline-ticks" aria-label="Model intervals"></div>
       </section>
-      <figure class="map-panel" aria-labelledby="map-title">
-        <div class="map-heading">
-          <div class="map-heading-label">
-            <h2 id="map-title">Modelled water depth</h2>
-            <p class="note" id="study-extent"></p>
-          </div>
-          <a id="route-shortcut" class="map-link" href="#route-title" hidden>Compare a route <span aria-hidden="true">↘</span></a>
-        </div>
-        <div class="map-key">
-          <ul id="legend" aria-label="Water depth colours"></ul>
-          <ul id="road-legend" aria-label="Road markings" hidden>
-            <li><span class="road-line"></span>Mapped road</li>
-            <li><span class="road-line flagged"></span><span id="road-threshold"></span></li>
-            <li title="Bridge, tunnel or another road level"><span class="road-line unassessed"></span>Separate road level</li>
-          </ul>
-        </div>
-        <div class="map">
-          <canvas id="map" width="900" height="900" tabindex="0"
-                  aria-label="Depth map. Use arrow keys to inspect a neighbouring cell."
-                  aria-describedby="map-caption"></canvas>
-          <span class="north" aria-hidden="true">↑<span>N</span></span>
-          <span class="scale" id="map-scale"></span>
-        </div>
-        <figcaption class="map-footer">
-          <p class="note" id="map-caption">Select a spot on the map to see its depth.</p>
-          <dl class="selected-depth" aria-live="polite">
-            <div><dt>Depth at selected spot</dt><dd id="cell-depth"></dd></div>
-          </dl>
-          <p class="note" id="cell-roads" hidden></p>
-        </figcaption>
-      </figure>
-      <aside aria-label="Routes and model details">
-        <section id="route-panel" hidden>
-          <h2 id="route-title" tabindex="-1">Example route</h2>
+        <details id="rainfall-mini"><summary>Rainfall by interval</summary><div class="chart" id="rainfall-chart"></div></details>
+      </section>
+      <aside class="workspace-rail" aria-label="Workspace tools">
+        <div id="citizen-workspace" class="rail-stack">
+          <section class="workspace-card advisory-card" id="advisory-card">
+            <div class="card-caption"><span>Citizen advisory</span><span id="advisory-time"></span></div>
+            <h2 id="advisory-headline">Reading flood conditions…</h2>
+            <div class="segmented languages" role="group" aria-label="Advisory language" id="advisory-language">
+              <button type="button" lang="en" data-lang="en" aria-pressed="true">English</button>
+              <button type="button" lang="mr" data-lang="mr" aria-pressed="false">मराठी</button>
+              <button type="button" lang="hi" data-lang="hi" aria-pressed="false">हिन्दी</button>
+            </div>
+            <div id="advisory-body" lang="en">
+              <p id="advisory-summary"></p>
+              <details class="advisory-more"><summary>Travel guidance</summary><ul id="advisory-travel"></ul><p id="advisory-action"></p></details>
+            </div>
+            <button class="primary-button" id="copy-advisory" type="button" disabled>Copy WhatsApp / SMS Alert</button>
+            <p class="note" id="copy-advisory-status" role="status"></p>
+            <textarea id="advisory-fallback" readonly rows="3" aria-label="Advisory text to copy" hidden></textarea>
+          </section>
+        <section id="route-panel" class="workspace-card travel-card" hidden>
+          <h2 id="route-title" tabindex="-1">Plan a trip</h2>
           <div id="route-picker" hidden>
+            <div class="travel-options">
+              <p class="field-title" id="travel-label">Travel mode</p>
+              <div class="segmented travel-buttons" id="travel-buttons" role="group" aria-labelledby="travel-label">
+                <button type="button" data-vehicle="pedestrian" aria-pressed="true">Walk <small>10 cm</small></button>
+                <button type="button" data-vehicle="two_wheeler" aria-pressed="false">2-Wheeler <small>15 cm</small></button>
+                <button type="button" data-vehicle="car" aria-pressed="false">Car <small>25 cm</small></button>
+                <button type="button" data-vehicle="emergency" aria-pressed="false">Ambulance <small>40 cm</small></button>
+              </div>
+              <select id="travel-mode" hidden>
+                <option value="pedestrian">Walk · 10 cm</option>
+                <option value="two_wheeler">2-Wheeler · 15 cm</option>
+                <option value="car">Car · 25 cm</option>
+                <option value="emergency">Ambulance · 40 cm</option>
+              </select>
+            </div>
             <div class="route-point">
               <label for="search-start"><span aria-hidden="true">A</span>Start</label>
               <div class="route-field">
                 <input id="search-start" type="search" autocomplete="off" spellcheck="false" maxlength="100"
                        aria-controls="street-results-start" placeholder="Search a street" disabled>
-                <button id="pick-start" type="button" aria-pressed="false" disabled aria-label="Pick start on the map">Pick on map</button>
+                <button id="pick-start" type="button" aria-pressed="false" disabled title="Pick on map" aria-label="Pick origin on the map">Pick on map</button>
               </div>
               <ul id="street-results-start" class="street-results" aria-label="Matching streets for start" hidden></ul>
               <p id="street-message-start" class="note street-message" role="status"></p>
@@ -100,7 +177,7 @@
               <div class="route-field">
                 <input id="search-end" type="search" autocomplete="off" spellcheck="false" maxlength="100"
                        aria-controls="street-results-end" placeholder="Search a street" disabled>
-                <button id="pick-end" type="button" aria-pressed="false" disabled aria-label="Pick destination on the map">Pick on map</button>
+                <button id="pick-end" type="button" aria-pressed="false" disabled title="Pick on map" aria-label="Pick destination on the map">Pick on map</button>
               </div>
               <ul id="street-results-end" class="street-results" aria-label="Matching streets for destination" hidden></ul>
               <p id="street-message-end" class="note street-message" role="status"></p>
@@ -115,46 +192,193 @@
           <div id="route-output" hidden>
             <dl>
               <div><dt>Shortest route</dt><dd id="shortest-route"></dd></div>
+              <div class="route-metric-row" id="shortest-metrics" hidden>
+                <dt class="screen-reader-only">Shortest route conditions</dt>
+                <dd class="route-metrics"><span id="shortest-stats"></span><span id="shortest-risk" class="risk-badge"></span></dd>
+              </div>
               <div><dt>Avoids flagged roads</dt><dd id="alternative-route"></dd></div>
+              <div class="route-metric-row" id="alternative-metrics" hidden>
+                <dt class="screen-reader-only">Screened route conditions</dt>
+                <dd class="route-metrics"><span id="alternative-stats"></span><span id="alternative-risk" class="risk-badge"></span></dd>
+              </div>
             </dl>
+            <p id="temporal-advisory" class="note route-advisory" aria-live="polite" hidden></p>
+            <p id="route-report-cautions" class="note report-caution" aria-live="polite" hidden></p>
             <label class="scenario"><input id="show-routes" type="checkbox" checked>Show routes on map</label>
             <ul id="route-legend">
               <li><span class="road-line shortest"></span>Shortest route</li>
               <li><span class="road-line alternative"></span>Screened route</li>
             </ul>
           </div>
-          <p class="route-notice" id="route-notice">Routes use modelled depths. Check local road conditions before travel.</p>
+          <section id="refuge-panel" class="refuge-panel" aria-labelledby="refuge-title" hidden>
+            <h3 id="refuge-title">Shelters &amp; high ground</h3>
+            <div class="route-option">
+              <label for="refuge-category">Destination type</label>
+              <select id="refuge-category">
+                <option value="any">Any Safe Refuge</option>
+                <option value="medical">Medical</option>
+                <option value="shelter">Shelter</option>
+                <option value="high_ground">High Ground</option>
+              </select>
+            </div>
+            <div class="picker-actions">
+              <button id="find-refuge" type="button" disabled>Find Nearest Dry Hospital / Shelter</button>
+              <button id="clear-refuge" type="button" class="text-button" hidden>Clear refuge route</button>
+            </div>
+            <p id="refuge-status" class="note" role="status"></p>
+            <div id="refuge-result" class="refuge-result" hidden>
+              <p id="refuge-name"></p>
+              <p id="refuge-details" class="note"></p>
+              <p id="refuge-advisory" class="note"></p>
+              <p id="refuge-report-cautions" class="note report-caution" aria-live="polite" hidden></p>
+            </div>
+            <ul id="refuge-legend" aria-label="Refuge map pins" hidden>
+              <li><span class="pin-key dry"></span>Modelled dry (&lt;5 cm)</li>
+              <li><span class="pin-key wet"></span>Wet (5 cm+) or blocked</li>
+            </ul>
+            <p id="refuge-pin-status" class="note" role="status"></p>
+            <p class="route-notice">Mapped candidates. Opening, capacity, access and official designation are unverified.</p>
+          </section>
+          <p class="route-notice" id="route-notice">Depth limits are modelled. Follow local directions and avoid floodwater.</p>
         </section>
-        <details class="model-details" id="forecast-status" hidden>
-          <summary>Forecast data status</summary>
-          <div class="details-body">
-            <p class="note" id="forecast-status-message" role="status"></p>
-            <ul id="pilot-status-list" class="pilot-status-list" aria-label="Loaded pilot forecasts"></ul>
-            <button id="refresh-forecast-status" class="text-button" type="button">Refresh status</button>
+          <div id="citizen-street-slot">
+          <section class="workspace-card street-card" id="street-card">
+            <div class="card-caption">Check this street</div>
+            <h2 id="street-name">Selected map cell</h2>
+            <div class="street-reading"><strong id="cell-depth"></strong><span id="street-risk" class="risk-badge"></span></div>
+            <p class="note" id="cell-roads" hidden></p>
+            <h3>Depth over three hours</h3><div id="depth-chart" class="chart"></div>
+            <h3>Why is this street flooding?</h3><div id="driver-chart" class="chart"></div>
+            <p class="note" id="driver-takeaway" role="status"></p>
+          </section>
           </div>
-        </details>
+          <div id="citizen-reports-slot">
+        <section class="workspace-card" id="citizen-reports" hidden>
+          <h2 id="reports-title">Community flood reports</h2>
+          <div class="details-body">
+            <div class="picker-actions" id="report-placement">
+              <button id="report-here" class="primary-button" type="button">Report Waterlogging Here</button>
+              <button id="drop-report" class="text-button" type="button" aria-pressed="false">Choose spot on map</button>
+            </div>
+            <div class="segmented report-filters" id="report-filters" role="group" aria-label="Incident status" hidden>
+              <button type="button" data-status="pending" aria-pressed="true">Pending</button>
+              <button type="button" data-status="verified" aria-pressed="false">Verified</button>
+              <button type="button" data-status="resolved" aria-pressed="false">Resolved</button>
+            </div>
+            <p class="note" id="citizen-report-status" role="status"></p>
+            <form id="report-form" hidden>
+              <p class="note" id="report-location"></p>
+              <div class="route-option">
+                <label for="report-severity">Severity</label>
+                <select id="report-severity" name="severity" required></select>
+              </div>
+              <label for="report-note">Note <span class="note">(optional)</span></label>
+              <textarea id="report-note" name="note" maxlength="240" rows="2"></textarea>
+              <div class="picker-actions">
+                <button id="submit-report" type="submit">Submit report</button>
+                <button id="cancel-report" class="text-button" type="button">Cancel</button>
+              </div>
+            </form>
+            <div class="route-option" id="report-token-field" hidden>
+              <label for="report-admin-token">Moderation token</label>
+              <input type="password" id="report-admin-token" autocomplete="off">
+            </div>
+            <p class="note" id="citizen-report-empty" hidden>No reports for this frame.</p>
+            <ul id="citizen-report-list" aria-label="Citizen reports for the selected frame"></ul>
+          </div>
+        </section>
+          </div>
+          <section id="pilot-phones" class="workspace-card" aria-label="Official emergency numbers"><h2>Emergency helplines</h2><div class="city-phones"></div></section>
+          <p id="offline-live-note" class="note offline-note" hidden>Open the live viewer to plan trips or submit reports.</p>
+        </div>
+        <div id="municipal-workspace" class="rail-stack" hidden>
+          <a id="pilot-geojson" class="text-button" download hidden>Download GeoJSON (QGIS)</a>
+          <section class="workspace-card operations-card">
+            <div class="card-caption">Pilot operations</div>
+            <h2>Conditions at this frame</h2>
+            <dl class="operations-kpis">
+              <div><dt>Peak depth</dt><dd id="peak"></dd></div>
+              <div id="flagged-roads-row"><dt title="Roads at 10 cm or more, plus verified closures">Flagged roads</dt><dd id="flagged-roads"></dd></div>
+              <div><dt>Facilities at risk</dt><dd id="at-risk-count">—</dd></div>
+              <div><dt>Verified reports</dt><dd id="verified-count">—</dd></div>
+            </dl>
+            <div class="citizen-check" aria-live="polite">
+              <strong>Live Model vs. Citizen Check</strong>
+              <p class="note" id="citizen-check"></p>
+            </div>
+          </section>
+        <div class="command-stack" id="municipal-tools" hidden>
+            <section class="workspace-card triage-panel" aria-labelledby="triage-heading">
+              <h2 id="triage-heading">Priority hotspots</h2>
+              <p class="note" id="triage-status" role="status"></p>
+              <ol id="triage-hotspots"></ol>
+              <h3>Drainage bottlenecks</h3>
+              <p class="note" id="bottleneck-empty">No storm network in this scenario.</p>
+              <table id="bottleneck-table" hidden>
+                <thead><tr><th scope="col">Junction</th><th scope="col">Fill</th><th scope="col">Overflow</th></tr></thead>
+                <tbody id="bottleneck-rows"></tbody>
+              </table>
+              <button id="view-dispatch" class="text-button" type="button">Open Dispatch Brief</button>
+            </section>
+
+          <section class="workspace-card intervention-card">
+            <h2>Live what-if</h2>
+            <p class="note" id="whatif-base"></p>
+            <div class="whatif-range">
+              <label for="whatif-rain">Rainfall multiplier</label><output id="whatif-rain-value" for="whatif-rain">1×</output>
+              <input id="whatif-rain" type="range" min="0.5" max="2.5" step="0.25" value="1">
+            </div>
+            <div class="route-option" id="whatif-test-rain-row" hidden>
+              <label for="whatif-test-rain">Test rainfall per 30 min</label>
+              <select id="whatif-test-rain">
+                <option value="0">Use forecast</option>
+                <option value="5">5 mm</option>
+                <option value="10">10 mm</option>
+                <option value="20">20 mm</option>
+              </select>
+            </div>
+            <div class="whatif-range">
+              <label for="whatif-clog">Global drain clogging</label><output id="whatif-clog-value" for="whatif-clog">0%</output>
+              <input id="whatif-clog" type="range" min="0" max="100" step="10" value="0">
+            </div>
+            <details id="junction-options" hidden><summary>Set individual junctions</summary><div id="junction-controls"></div></details>
+            <div class="route-option">
+              <label for="pump-capacity">Pump capacity</label>
+              <select id="pump-capacity">
+                <option value="150">150 L/s</option><option value="300" selected>300 L/s</option>
+                <option value="500">500 L/s</option>
+              </select>
+            </div>
+            <button id="place-pump" type="button" aria-pressed="false">Place Virtual Pump on Map</button>
+            <ul id="pump-list" aria-label="Placed virtual pumps"></ul>
+            <div class="picker-actions">
+              <button id="run-whatif" type="button">Run Live Simulation</button>
+              <button id="reset-whatif" class="text-button" type="button">Reset</button>
+            </div>
+            <p class="note" id="whatif-status" role="status"></p>
+            <dl class="model-readings whatif-impact" id="whatif-impact" hidden>
+              <div><dt>Peak depth</dt><dd id="whatif-peak"></dd></div>
+              <div><dt>Flagged roads, final frame at 10 cm+</dt><dd id="whatif-road"></dd></div>
+              <div><dt>Hazard cells Δ · 15 / 25 cm</dt><dd id="whatif-hazards"></dd></div>
+              <div><dt>Water pumped</dt><dd id="whatif-pumped"></dd></div>
+              <div><dt>Compute time</dt><dd id="whatif-runtime"></dd></div>
+            </dl>
+          </section>
+        </div>
+          <p id="offline-operations-note" class="note offline-note" hidden>Simulation, live triage and incident moderation require the server.</p>
+          <div id="municipal-street-slot"></div>
+          <div id="municipal-reports-slot"></div>
         <details class="model-details">
-          <summary>Model details</summary>
+          <summary>Rainfall, water balance &amp; provenance</summary>
           <div class="details-body">
             <p class="note" id="scenario-note">The model applies satellite rainfall to the terrain grid.</p>
             <p class="note" id="source-details" hidden></p>
             <p class="note" id="model-cycle" hidden></p>
             <p class="note" id="upstream-source" hidden></p>
             <p class="note" id="downstream-source" hidden></p>
-            <div class="scenario" id="scenario-control" hidden>
-              <label><input id="with-inlets" type="checkbox"><span id="scenario-choice">Use illustrative inlets</span></label>
-            </div>
-            <div class="scenario" id="blockage-control" hidden>
-              <label for="drainage-scenario">Drainage scenario</label>
-              <select id="drainage-scenario">
-                <option value="baseline">No drains</option>
-                <option value="network">Open illustrative network</option>
-                <option value="blocked">Blocked outfalls</option>
-              </select>
-            </div>
-            <div class="scenario" id="road-control" hidden>
-              <label><input id="show-roads" type="checkbox" checked>Show mapped roads</label>
-            </div>
+            <div id="audit-rain-slot"></div>
+            <p class="note" id="balance-reading"></p>
+            <p class="note">Drainage layouts are illustrative. Street-depth validation is pending.</p>
             <dl class="model-readings">
               <div><dt id="rain-label">Satellite rainfall</dt><dd id="rain"></dd></div>
               <div id="upstream-row" hidden><dt>Upstream inflow</dt><dd id="upstream"></dd></div>
@@ -168,6 +392,15 @@
             <p class="note" id="cell-location"></p>
           </div>
         </details>
+        <details class="model-details" id="forecast-status" hidden>
+          <summary>Forecast data status</summary>
+          <div class="details-body">
+            <p class="note" id="forecast-status-message" role="status"></p>
+            <ul id="pilot-status-list" class="pilot-status-list" aria-label="Loaded pilot forecasts"></ul>
+            <button id="refresh-forecast-status" class="text-button" type="button">Refresh status</button>
+          </div>
+        </details>
+        </div>
       </aside>
     </div>
     <footer class="note">
@@ -181,553 +414,33 @@
       </span>
     </footer>
   </main>
+  <dialog id="audit-dialog" aria-labelledby="audit-title">
+    <header class="audit-header">
+      <div>
+        <h2 id="audit-title">Audit &amp; Methodology</h2>
+        <p id="audit-run" class="note"></p>
+      </div>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </header>
+    <p id="audit-status" role="status"></p>
+    <p class="note audit-scroll-note">Swipe wide tables to see more columns.</p>
+    <div id="audit-content"></div>
+  </dialog>
+        <dialog id="dispatch-dialog" aria-labelledby="dispatch-title">
+          <h2 id="dispatch-title">Municipal dispatch brief</h2>
+          <label for="dispatch-text" class="screen-reader-only">Dispatch brief text</label>
+          <textarea id="dispatch-text" readonly rows="12"></textarea>
+          <pre id="dispatch-print"></pre>
+          <div class="picker-actions">
+            <button id="copy-dispatch" type="button">Copy Text</button>
+            <button id="print-dispatch" type="button">Print Brief</button>
+            <form method="dialog"><button type="submit">Close</button></form>
+          </div>
+          <p class="note" id="dispatch-copy-status" role="status"></p>
+        </dialog>
   <script id="replay-data" type="application/json">__REPLAY_DATA__</script>
   <script>__ROUTE_PICKER_JS__</script>
-  <script>
-    const data = JSON.parse(document.getElementById("replay-data").textContent);
-    const id = name => document.getElementById(name);
-    const map = id("map");
-    const context = map.getContext("2d");
-    const slider = id("timeline");
-    const play = id("play");
-    const withInlets = id("with-inlets");
-    const drainageScenario = id("drainage-scenario");
-    const scenarios = {baseline: data, network: data.comparison, blocked: data.blocked_comparison};
-    const showRoads = id("show-roads");
-    const showRoutes = id("show-routes");
-    const picker = data.live_routes ? createRoutePicker(draw, data.route_api) : null;
-    const searchFields = picker
-      ? ["start", "end"].map(endpoint => connectStreetSearch(picker, endpoint, [data.columns / 2, data.rows / 2]))
-      : [];
-    const width = map.width / data.columns;
-    const height = map.height / data.rows;
-    const levels = [
-      { min: 0, color: "#dce4d5", label: "Terrain (<0.1 cm)" },
-      { min: 0.1, color: "#aed7df", label: "0.1–<2 cm" },
-      { min: 2, color: "#71b9cc", label: "2–<5 cm" },
-      { min: 5, color: "#3b9bb8", label: "5–<10 cm" },
-      { min: 10, color: "#237598", label: "10–<20 cm" },
-      { min: 20, color: "#194973", label: "20 cm+" },
-    ];
-    const clock = new Intl.DateTimeFormat("en-GB", {
-      hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Kolkata",
-    });
-    const calendar = new Intl.DateTimeFormat("en-GB", {
-      day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata",
-    });
-    const time = timestamp => clock.format(new Date(timestamp));
-    const minimum = Math.min(...data.elevation_m);
-    const span = Math.max(...data.elevation_m) - minimum || 1;
-    const lastFrame = data.frames.length - 1;
-    const startDate = calendar.format(new Date(data.start));
-    const endDate = calendar.format(new Date(data.frames[lastFrame].time));
-    const scale = id("map-scale");
-    const scaleMeters = 5 * data.cell_size_m;
-    const litres = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
-    let selected = data.frames[0].depth_cm.indexOf(Math.max(...data.frames[0].depth_cm));
-    let timer = null;
-
-    canvasScale();
-    new ResizeObserver(canvasScale).observe(map);
-    id("event-date").textContent = startDate === endDate
-      ? startDate + " · " + time(data.start) + "–" + time(data.frames[lastFrame].time) + " IST"
-      : startDate + " " + time(data.start) + " – " + endDate + " " + time(data.frames[lastFrame].time) + " IST";
-    id("study-extent").textContent = data.columns * data.cell_size_m + " × " + data.rows * data.cell_size_m + " m pilot";
-    slider.max = lastFrame;
-    id("first-time").textContent = time(data.frames[0].time);
-    id("last-time").textContent = time(data.frames[lastFrame].time);
-    for (const level of levels) {
-      const entry = document.createElement("li");
-      const swatch = document.createElement("span");
-      swatch.className = "swatch";
-      swatch.style.backgroundColor = level.color;
-      entry.append(swatch, level.label);
-      id("legend").appendChild(entry);
-    }
-    const inletKey = document.createElement("li");
-    const inletSwatch = document.createElement("span");
-    const inletLabel = document.createTextNode("Illustrative inlet");
-    inletSwatch.className = "swatch inlet-swatch";
-    inletKey.append(inletSwatch, inletLabel);
-    id("legend").appendChild(inletKey);
-    if (data.upstream_inflow_source) {
-      id("upstream-source").textContent = data.upstream_inflow_source;
-      if (!data.downstream_outlet_source) id("upstream-source").textContent += " Surface water has no downstream outlet.";
-      id("upstream-source").hidden = false;
-      id("upstream-row").hidden = false;
-    }
-    if (data.downstream_outlet_source) {
-      id("downstream-source").textContent = data.downstream_outlet_source;
-      id("downstream-source").hidden = false;
-      id("downstream-row").hidden = false;
-    }
-    if (data.blocked_comparison) {
-      id("blockage-control").hidden = false;
-      id("scenario-note").textContent = "All runs use the same rain and terrain. The blocked scenario closes the illustrative outfalls.";
-    } else if (data.comparison) {
-      id("scenario-control").hidden = false;
-      if (data.comparison.drainage_kind === "network") {
-        id("scenario-choice").textContent = "Use illustrative pipe network";
-        id("scenario-note").textContent = "Both runs use the same rain and terrain. The pipe layout and capacities are illustrative.";
-      } else {
-        id("scenario-note").textContent = "Both runs use the same rain and terrain. Inlet locations and capacities are illustrative.";
-      }
-    } else if (data.inlets.length) {
-      id("scenario-note").textContent = "The model applies rainfall and illustrative drainage to the terrain grid.";
-    }
-    const source = data.rainfall_source || "NASA GPM IMERG satellite rainfall";
-    const sourceTitle = source.split(". ", 1)[0];
-    id("forecast-source").textContent = sourceTitle;
-    if (sourceTitle !== source) {
-      id("source-details").textContent = source;
-      id("source-details").hidden = false;
-    }
-    if (data.forecast_issued_at_utc) {
-      const issued = data.forecast_issued_at_utc;
-      const cycle = data.model_initialized_at_utc;
-      const sourceTime = cycle ? "Rainfall available " : "Rainfall issued ";
-      id("forecast-issued").textContent = sourceTime + calendar.format(new Date(issued)) + " at " + time(issued) + " IST";
-      id("forecast-issued").hidden = false;
-      if (cycle) {
-        id("model-cycle").textContent = "Model initialized " + calendar.format(new Date(cycle)) + " at " + time(cycle) + " IST";
-        id("model-cycle").hidden = false;
-      }
-      const forecastEnd = Date.parse(data.frames[lastFrame].time);
-      const forecastStart = Date.parse(data.start);
-      function updateForecastLabel() {
-        const now = Date.now();
-        if (now >= forecastEnd) {
-          id("run-type").textContent = "Archived forecast scenario";
-          id("route-notice").textContent = "These routes show the selected archived forecast time.";
-          return;
-        }
-        const upcoming = now < forecastStart;
-        id("run-type").textContent = upcoming ? "Upcoming forecast scenario" : "Forecast window in progress";
-        const transition = upcoming ? forecastStart : forecastEnd;
-        window.setTimeout(updateForecastLabel, Math.min(transition - now, 2147483647));
-      }
-      updateForecastLabel();
-      id("timeline-title").textContent = "Forecast time";
-      id("rain-label").textContent = "Forecast rainfall";
-      id("satellite-source").hidden = true;
-      if (!data.comparison && !data.inlets.length) {
-        id("scenario-note").textContent = "The model applies forecast rain to the terrain grid.";
-      }
-    }
-    if (data.roads) {
-      id("road-control").hidden = false;
-      id("road-attribution").hidden = false;
-      id("road-threshold").textContent = "Flagged at " + data.roads.flag_threshold_cm + " cm+";
-      id("road-snapshot").textContent = data.roads.snapshot
-        ? "Map snapshot: " + data.roads.snapshot.slice(0, 10) + "."
-        : "Road geometry reflects the map at download time.";
-    }
-    if (data.routes || picker) {
-      id("route-panel").hidden = false;
-    }
-    if (picker) {
-      id("route-title").textContent = "Compare a route";
-      id("route-shortcut").hidden = false;
-      id("route-picker").hidden = false;
-      map.setAttribute("aria-label", "Depth map. Use arrow keys to inspect a spot and Enter to pick a road point.");
-    }
-
-    if (data.status_url) {
-      const statusPanel = id("forecast-status");
-      const statusMessage = id("forecast-status-message");
-      const pilotList = id("pilot-status-list");
-      const refreshStatus = id("refresh-forecast-status");
-      const labels = {archived: "Window ended", upcoming: "Window ahead", in_window: "Window in progress"};
-      const localDateTime = timestamp => calendar.format(new Date(timestamp)) + " at " + time(timestamp) + " IST";
-      async function loadStatus() {
-        if (refreshStatus.disabled) return;
-        refreshStatus.disabled = true;
-        statusMessage.textContent = "Checking loaded forecasts…";
-        pilotList.replaceChildren();
-        try {
-          const response = await fetch(data.status_url);
-          if (!response.ok) throw new Error("Forecast status unavailable");
-          const report = await response.json();
-          statusMessage.textContent = "Checked " + localDateTime(report.checked_at_utc);
-          for (const [area, pilot] of Object.entries(report.pilots)) {
-            const item = document.createElement("li");
-            const link = document.createElement("a");
-            link.href = "/pilots/" + encodeURIComponent(area) + "/";
-            link.textContent = pilot.study_area;
-            const state = document.createElement("strong");
-            state.textContent = labels[pilot.state] || "Historical replay";
-            const window = document.createElement("p");
-            window.textContent = localDateTime(pilot.start_utc) + " to " + localDateTime(pilot.end_utc);
-            const source = document.createElement("p");
-            source.textContent = (pilot.rainfall_source || "Rainfall source pending").split(". ", 1)[0];
-            const coverage = document.createElement("p");
-            coverage.textContent = pilot.coverage_side_m + " × " + pilot.coverage_side_m
-              + " m pilot area. Street-depth validation " + pilot.street_depth_validation + ".";
-            const issued = document.createElement("p");
-            if (pilot.forecast_issued_at_utc) {
-              issued.textContent = "Rainfall available " + localDateTime(pilot.forecast_issued_at_utc);
-            }
-            item.append(link, state, window, source);
-            if (issued.textContent) item.append(issued);
-            item.append(coverage);
-            pilotList.append(item);
-          }
-        } catch {
-          statusMessage.textContent = "Forecast data status is unavailable. Try refreshing status.";
-        } finally {
-          refreshStatus.disabled = false;
-        }
-      }
-      statusPanel.hidden = false;
-      statusPanel.addEventListener("toggle", () => {
-        if (statusPanel.open) loadStatus();
-      });
-      refreshStatus.addEventListener("click", loadStatus);
-    }
-
-    function canvasScale() {
-      scale.style.width = (map.clientWidth * 5 / data.columns + 14) + "px";
-      scale.textContent = scaleMeters + " m";
-    }
-
-    function cellColour(depth, index) {
-      for (let i = levels.length - 1; i > 0; i--) {
-        if (depth >= levels[i].min) return levels[i].color;
-      }
-      const shade = Math.round(22 * (data.elevation_m[index] - minimum) / span);
-      return "rgb(" + (211 + shade) + "," + (219 + shade) + "," + (202 + shade) + ")";
-    }
-
-    function drawRoads(depths) {
-      const piecesByStyle = [[], [], []];
-      let flaggedMetres = 0;
-      const cellRoads = new Set();
-      for (const piece of data.roads.pieces) {
-        const style = piece.unassessed ? 2 : Number(depths[piece.cell] >= data.roads.flag_threshold_cm);
-        piecesByStyle[style].push(piece);
-        if (style === 1) flaggedMetres += piece.length_m;
-        if (piece.cell === selected) {
-          const name = data.roads.names[piece.road];
-          cellRoads.add(name + (piece.unassessed ? " (separate level)" : ""));
-        }
-      }
-      const roadStyles = [
-        { colour: "#45555c", width: 2.3, dash: [] },
-        { colour: "#ae431f", width: 5, dash: [] },
-        { colour: "#665f77", width: 3, dash: [8, 5] },
-      ];
-      for (const [index, style] of roadStyles.entries()) {
-        context.beginPath();
-        for (const piece of piecesByStyle[index]) {
-          context.moveTo(piece.from[0] * width, piece.from[1] * height);
-          context.lineTo(piece.to[0] * width, piece.to[1] * height);
-        }
-        context.lineCap = "round";
-        context.setLineDash(style.dash);
-        context.strokeStyle = "#fbfcf9";
-        context.lineWidth = style.width + 2;
-        context.stroke();
-        context.strokeStyle = style.colour;
-        context.lineWidth = style.width;
-        context.stroke();
-      }
-      context.setLineDash([]);
-      context.lineCap = "butt";
-      id("flagged-roads").textContent = litres.format(flaggedMetres) + " m";
-      const names = [...cellRoads];
-      id("cell-roads").textContent = names.length
-        ? "Roads: " + names.slice(0, 3).join(", ") + (names.length > 3 ? " (and " + (names.length - 3) + " more)" : "")
-        : "No mapped road crosses this cell.";
-    }
-
-    function traceRoute(route, colour, dash, thickness) {
-      context.beginPath();
-      for (const [i, [x, y]] of route.points.entries()) {
-        if (i === 0) context.moveTo(x * width, y * height);
-        else context.lineTo(x * width, y * height);
-      }
-      context.lineJoin = "round";
-      context.lineCap = "round";
-      context.setLineDash([]);
-      context.strokeStyle = "#fff";
-      context.lineWidth = thickness + 4;
-      context.stroke();
-      context.setLineDash(dash);
-      context.strokeStyle = colour;
-      context.lineWidth = thickness;
-      context.stroke();
-      context.setLineDash([]);
-      context.lineJoin = "miter";
-      context.lineCap = "butt";
-    }
-
-    function labelEndpoint(point, name) {
-      const x = point[0] * width;
-      const y = point[1] * height;
-      context.beginPath();
-      context.arc(x, y, 15, 0, 2 * Math.PI);
-      context.fillStyle = "#193242";
-      context.fill();
-      context.lineWidth = 2;
-      context.strokeStyle = "#fff";
-      context.stroke();
-      context.fillStyle = "#fff";
-      context.font = "bold 16px system-ui";
-      context.textAlign = "center";
-      context.textBaseline = "middle";
-      context.fillText(name, x, y);
-    }
-
-    function drawRoutePair(shortest, route, shortestUnassessed) {
-      const alternative = route.alternative;
-      id("route-output").hidden = false;
-      id("shortest-route").textContent = litres.format(shortest.metres) + " m";
-      id("alternative-route").textContent = alternative ? litres.format(alternative.metres) + " m" : "Unavailable";
-      let status = "Both options follow the same path at this time.";
-      if (!alternative) status = "No route meets the screening rules inside this study area.";
-      else if (route.shortest_flagged) status = "The shortest route crosses flagged cells.";
-      else if (shortestUnassessed) status = "The shortest route crosses a separate level with unknown depth.";
-      else if (!route.same_path) status = "The paths differ under the screening rules at this time.";
-      id("route-status").textContent = status;
-      if (!showRoutes.checked) {
-        id("route-legend").hidden = true;
-        return;
-      }
-      id("route-legend").hidden = false;
-      if (!route.same_path) traceRoute(shortest, "#10416e", [12, 7], 7);
-      if (alternative) traceRoute(alternative, "#882c82", [], 6);
-      labelEndpoint(shortest.points[0], "A");
-      labelEndpoint(shortest.points.at(-1), "B");
-    }
-
-    function drawLiveRoutes(frame, scenario) {
-      const state = picker.state;
-      searchFields.forEach(field => field.sync());
-      picker.refresh(frame.time, scenario);
-      for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
-        id(buttonId).disabled = !state.ready;
-        id(buttonId).setAttribute("aria-pressed", state.picking === endpoint);
-      }
-      id("clear-route").disabled = !state.ready || (state.start === null && state.end === null && !state.picking);
-      const example = id("example-route");
-      example.hidden = !data.route_example;
-      example.disabled = !state.ready;
-      id("picker-guidance").textContent = state.guidance;
-      if (state.picking) {
-        context.beginPath();
-        for (const node of state.nodes.values()) {
-          const [x, y] = node.grid_point;
-          context.moveTo(x * width + 4, y * height);
-          context.arc(x * width, y * height, 4, 0, 2 * Math.PI);
-        }
-        context.fillStyle = "#193242";
-        context.fill();
-      }
-      if (state.result) {
-        drawRoutePair(state.result.shortest, state.result, state.result.shortest_unassessed);
-      } else {
-        id("route-output").hidden = true;
-        id("shortest-route").textContent = id("alternative-route").textContent = "—";
-        id("route-status").textContent = state.status;
-        id("route-legend").hidden = true;
-        for (const [node, label] of [[state.start, "A"], [state.end, "B"]]) {
-          if (node !== null) labelEndpoint(state.nodes.get(node).grid_point, label);
-        }
-      }
-    }
-
-    function draw() {
-      const frameIndex = Number(slider.value);
-      const scenarioName = data.blocked_comparison
-        ? drainageScenario.value
-        : (data.comparison && withInlets.checked ? "network" : "baseline");
-      const comparing = scenarioName !== "baseline";
-      const scenario = scenarios[scenarioName];
-      const network = scenario.drainage_kind === "network";
-      const validation = data.validation?.[scenarioName];
-      if (validation) {
-        const note = id("validation-note");
-        const count = validation.observations_checked;
-        const matched = validation.observations_matched;
-        note.textContent = matched
-          ? "Matched " + matched + " of " + count + " submitted street evidence records."
-          : "No street observations matched this scenario (" + count + " evidence records checked).";
-        note.hidden = false;
-      }
-      const frame = scenario.frames[frameIndex];
-      const intervalStart = frameIndex ? data.frames[frameIndex - 1].time : data.start;
-      frame.depth_cm.forEach((depth, index) => {
-        context.fillStyle = cellColour(depth, index);
-        context.fillRect(index % data.columns * width, Math.floor(index / data.columns) * height, width, height);
-      });
-      context.strokeStyle = "#1d363544";
-      context.lineWidth = 1;
-      context.beginPath();
-      for (let column = 5; column < data.columns; column += 5) {
-        context.moveTo(column * width, 0);
-        context.lineTo(column * width, map.height);
-      }
-      for (let row = 5; row < data.rows; row += 5) {
-        context.moveTo(0, row * height);
-        context.lineTo(map.width, row * height);
-      }
-      context.stroke();
-
-      const roadsVisible = Boolean(data.roads && showRoads.checked);
-      id("road-legend").hidden = !roadsVisible;
-      id("flagged-roads-row").hidden = !roadsVisible;
-      id("cell-roads").hidden = !roadsVisible;
-      if (roadsVisible) drawRoads(frame.depth_cm);
-
-      if (network) {
-        context.beginPath();
-        for (const pipe of scenario.pipes) {
-          if (pipe.target === null) continue;
-          const from = scenario.inlets[pipe.source];
-          const to = scenario.inlets[pipe.target];
-          context.moveTo((from.column + 0.5) * width, (from.row + 0.5) * height);
-          context.lineTo((to.column + 0.5) * width, (to.row + 0.5) * height);
-        }
-        context.strokeStyle = "#172a33";
-        context.lineWidth = 2.5;
-        context.setLineDash([8, 5]);
-        context.stroke();
-        context.setLineDash([]);
-      }
-
-      for (const inlet of scenario.inlets) {
-        context.beginPath();
-        context.arc((inlet.column + 0.5) * width, (inlet.row + 0.5) * height, Math.min(width, height) * 0.28, 0, 2 * Math.PI);
-        context.fillStyle = "#ffc357";
-        context.fill();
-        context.strokeStyle = "#172a33";
-        context.lineWidth = 2;
-        context.stroke();
-      }
-
-      const x = selected % data.columns * width;
-      const y = Math.floor(selected / data.columns) * height;
-      context.strokeStyle = "#122939";
-      context.lineWidth = 5;
-      context.strokeRect(x + 3, y + 3, width - 6, height - 6);
-      context.strokeStyle = "#fff";
-      context.lineWidth = 2;
-      context.strokeRect(x + 3, y + 3, width - 6, height - 6);
-
-      if (picker) drawLiveRoutes(frame, scenarioName);
-      else if (data.routes) {
-        const route = data.routes.scenarios[Object.keys(scenarios).indexOf(scenarioName)][frameIndex];
-        drawRoutePair(data.routes.shortest, route, data.routes.shortest_unassessed);
-      }
-
-      id("current-time").textContent = time(frame.time) + " IST";
-      id("interval").textContent = time(intervalStart) + "–" + time(frame.time) + " · Interval " + (frameIndex + 1) + " of " + data.frames.length;
-      slider.setAttribute("aria-valuetext", calendar.format(new Date(frame.time)) + " " + time(frame.time) + " IST");
-      id("rain").textContent = frame.rain_mm.toFixed(2) + " mm";
-      if (data.upstream_inflow_source) id("upstream").textContent = litres.format(frame.upstream_l) + " L";
-      if (data.downstream_outlet_source) id("downstream").textContent = litres.format(frame.downstream_l) + " L";
-      id("peak").textContent = Math.max(...frame.depth_cm).toFixed(2) + " cm";
-      inletKey.hidden = !scenario.inlets.length;
-      inletLabel.textContent = network ? "Illustrative junction (dashed line: pipe)" : "Illustrative inlet";
-      id("drained-row").hidden = !scenario.inlets.length;
-      id("drained-label").textContent = network ? "Discharged at outfall" : "Water removed by inlets";
-      id("drained").textContent = litres.format(frame.drained_l) + " L";
-      id("network-storage-row").hidden = !network;
-      id("overflow-row").hidden = !network;
-      id("network-storage").textContent = litres.format(frame.network_stored_l) + " L";
-      id("overflow").textContent = litres.format(frame.overflow_l) + " L";
-      id("cell-depth").textContent = frame.depth_cm[selected].toFixed(2) + " cm";
-      id("change-row").hidden = !comparing;
-      if (comparing) {
-        const change = frame.depth_cm[selected] - data.frames[frameIndex].depth_cm[selected];
-        id("cell-change").textContent = (change > 0 ? "+" : "") + change.toFixed(2) + " cm";
-      }
-      id("cell-elevation").textContent = data.elevation_m[selected].toFixed(1) + " m";
-      const [lat, lon] = data.coordinates[selected];
-      id("cell-location").textContent = lat.toFixed(5) + "° N · " + lon.toFixed(5) + "° E";
-    }
-
-    function pause() {
-      window.clearInterval(timer);
-      timer = null;
-      play.textContent = "Play";
-      play.setAttribute("aria-pressed", "false");
-    }
-
-    play.addEventListener("click", () => {
-      if (timer !== null) {
-        pause();
-        return;
-      }
-      if (Number(slider.value) === lastFrame) {
-        slider.value = 0;
-        draw();
-      }
-      play.textContent = "Pause";
-      play.setAttribute("aria-pressed", "true");
-      timer = window.setInterval(() => {
-        slider.value = Number(slider.value) + 1;
-        draw();
-        if (Number(slider.value) === lastFrame) pause();
-      }, 850);
-    });
-    slider.addEventListener("input", () => {
-      pause();
-      draw();
-    });
-    withInlets.addEventListener("change", draw);
-    drainageScenario.addEventListener("change", draw);
-    showRoads.addEventListener("change", draw);
-    showRoutes.addEventListener("change", draw);
-    if (picker) {
-      for (const [endpoint, buttonId] of [["start", "pick-start"], ["end", "pick-end"]]) {
-        id(buttonId).addEventListener("click", () => {
-          searchFields.forEach(field => field.close());
-          picker.begin(endpoint);
-          if (picker.state.picking) map.focus();
-        });
-      }
-      id("clear-route").addEventListener("click", () => {
-        picker.clear();
-        searchFields.forEach(field => field.reset());
-      });
-      id("example-route").addEventListener("click", () => {
-        picker.useExample(data.route_example);
-        draw();
-      });
-      id("search-start").addEventListener("focus", searchFields[1].close);
-      id("search-end").addEventListener("focus", searchFields[0].close);
-    }
-    map.addEventListener("click", event => {
-      const bounds = map.getBoundingClientRect();
-      const x = (event.clientX - bounds.left) / bounds.width * data.columns;
-      const y = (event.clientY - bounds.top) / bounds.height * data.rows;
-      if (picker?.state.picking) {
-        picker.select(x, y);
-        return;
-      }
-      const column = Math.min(data.columns - 1, Math.floor(x));
-      const row = Math.min(data.rows - 1, Math.floor(y));
-      selected = row * data.columns + column;
-      draw();
-    });
-    map.addEventListener("keydown", event => {
-      if (picker?.state.picking && event.key === "Enter") {
-        event.preventDefault();
-        picker.select(selected % data.columns + 0.5, Math.floor(selected / data.columns) + 0.5);
-        return;
-      }
-      const offsets = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-      const offset = offsets[event.key];
-      if (!offset) return;
-      event.preventDefault();
-      const row = Math.max(0, Math.min(data.rows - 1, Math.floor(selected / data.columns) + offset[0]));
-      const column = Math.max(0, Math.min(data.columns - 1, selected % data.columns + offset[1]));
-      selected = row * data.columns + column;
-      draw();
-    });
-    draw();
-    if (picker) picker.load(data.auto_demo_route ? data.route_example : null);
-  </script>
+  <script>__VIEWER_ASSETS__</script>
+__LIVE_MAP_MODULE__
 </body>
 </html>

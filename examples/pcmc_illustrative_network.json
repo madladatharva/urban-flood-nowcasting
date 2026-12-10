@@ -1,12 +1,18 @@
 {
+  "source": "Synthetic illustrative stormwater network; no municipal asset survey",
+  "note": "Inlets are placed near modelled low points from the July 2024 case. Capacities and storage are urban-scale assumptions for a sensitivity demonstration.",
   "junctions": [
-    {"name": "Demo A", "latitude": 18.577574, "longitude": 73.823840, "inlet_lps": 18, "storage_l": 7000},
-    {"name": "Demo B", "latitude": 18.574057, "longitude": 73.825001, "inlet_lps": 16, "storage_l": 6000},
-    {"name": "Shared junction", "latitude": 18.574870, "longitude": 73.825560, "inlet_lps": 0, "storage_l": 12000}
+    {"name": "Low point A", "latitude": 18.575408, "longitude": 73.824139, "inlet_lps": 240, "storage_l": 85000},
+    {"name": "Low point B", "latitude": 18.576511, "longitude": 73.827259, "inlet_lps": 220, "storage_l": 75000},
+    {"name": "Low point C", "latitude": 18.576517, "longitude": 73.828112, "inlet_lps": 190, "storage_l": 65000},
+    {"name": "Low point D", "latitude": 18.576231, "longitude": 73.825839, "inlet_lps": 170, "storage_l": 55000},
+    {"name": "Shared junction", "latitude": 18.574874, "longitude": 73.825564, "inlet_lps": 0, "storage_l": 120000}
   ],
   "pipes": [
-    {"from": "Demo A", "to": "Shared junction", "capacity_lps": 11},
-    {"from": "Demo B", "to": "Shared junction", "capacity_lps": 9},
-    {"from": "Shared junction", "to": null, "capacity_lps": 5}
+    {"from": "Low point A", "to": "Shared junction", "capacity_lps": 220},
+    {"from": "Low point B", "to": "Shared junction", "capacity_lps": 200},
+    {"from": "Low point C", "to": "Shared junction", "capacity_lps": 175},
+    {"from": "Low point D", "to": "Shared junction", "capacity_lps": 160},
+    {"from": "Shared junction", "to": null, "capacity_lps": 450}
   ]
 }

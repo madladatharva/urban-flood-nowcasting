@@ -26,6 +26,8 @@ class NetworkStep:
     junctions_l: list[float]
     outfall_l: float
     overflow_l: float
+    intake_by_junction_l: list[float]
+    overflow_by_junction_l: list[float]
 
 
 @dataclass(frozen=True)
@@ -72,10 +74,12 @@ class DrainageNetwork:
         surface = surface_l.copy()
         available = junctions_l.copy()
         cells = [node.row * columns + node.column for node in self.junctions]
+        intake_by_junction = []
         for index, (node, cell) in enumerate(zip(self.junctions, cells)):
             intake_l = min(surface[cell], node.inlet_lps * seconds)
             surface[cell] -= intake_l
             available[index] += intake_l
+            intake_by_junction.append(intake_l)
 
         # Use only water already available at the start of this routing pass.
         # Arrivals can move along a downstream pipe on the next step.
@@ -89,10 +93,12 @@ class DrainageNetwork:
             else:
                 stored[pipe.target] += moved_l
 
-        overflow_l = 0.0
+        overflow_by_junction = []
         for index, (node, cell) in enumerate(zip(self.junctions, cells)):
             spilled_l = max(0.0, stored[index] - node.storage_l)
             stored[index] -= spilled_l
             surface[cell] += spilled_l
-            overflow_l += spilled_l
-        return NetworkStep(surface, stored, outfall_l, overflow_l)
+            overflow_by_junction.append(spilled_l)
+        return NetworkStep(
+            surface, stored, outfall_l, sum(overflow_by_junction), intake_by_junction, overflow_by_junction,
+        )

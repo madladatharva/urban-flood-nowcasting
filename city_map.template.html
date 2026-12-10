@@ -1,0 +1,152 @@
+<header class="city-title city-map-title">
+  <div><h1>__CITY__</h1><p class="note" id="city-window"></p><span id="city-experiment" hidden></span></div>
+  <a class="city-button" href="/pilots/__PILOT__/">Open 30 m Street Lab · __LAB__</a>
+</header>
+<div class="city-layout">
+  <section class="city-panel city-map-stage" aria-label="Flood map and forecast timeline">
+    <div class="city-map-toolbar">
+      <label>Backdrop <select id="map-backdrop"><option value="terrain">Offline Terrain</option></select></label>
+      <div class="city-camera" aria-label="Map controls">
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <button type="button" id="zoom-reset">Reset</button><output id="zoom-level">1.0×</output>
+      </div>
+    </div>
+    <div class="city-canvas-wrap">
+      <canvas id="city-canvas" aria-label="City flood depths, routes and watch locations"></canvas>
+      <div class="city-legend" aria-label="Estimated depth legend"><span>Depth</span>
+        <span><i style="background:#89b9ce"></i>0–10</span><span><i style="background:#457eaf"></i>10–20</span><span><i style="background:#54409b"></i>20+ cm</span>
+      </div>
+    </div>
+    <p id="tile-status" role="status" class="note"></p>
+    <div class="city-attribution"><span id="tile-attribution">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></span><span>Copernicus DEM</span></div>
+    <fieldset class="city-layers"><legend class="screen-reader-only">Map overlays</legend>
+      <label><input id="layer-depth" type="checkbox" checked>Flood depth grid</label>
+      <label><input id="layer-pins" type="checkbox" checked>Watch locations</label>
+      <label><input id="layer-routes" type="checkbox" checked>Arterial routes</label>
+      <label><input id="layer-evac" type="checkbox" checked>Evacuation route</label>
+      <label><input id="layer-labels" type="checkbox" checked>Labels</label>
+    </fieldset>
+    <div class="city-timeline">
+      <button type="button" id="city-play">Play</button>
+      <input id="city-time" aria-label="Forecast frame" type="range" min="0" max="5" value="5" step="1">
+      <output id="city-clock" for="city-time"></output>
+    </div>
+    <section class="city-selection">
+      <div><h2 id="selection-name">Inspect a location</h2><p class="note" id="selection-depth">Pick a pin, a land cell, or a named location.</p></div>
+      <label class="screen-reader-only" for="location-picker">Inspect a named location</label>
+      <select id="location-picker"><option value="">Choose a location</option></select>
+      <div id="city-depth-chart" class="chart"></div>
+      <button id="open-micro" type="button" disabled>Run 30 m Street Zoom Here</button>
+    </section>
+    <p id="city-map-status" class="note" role="status"></p>
+  </section>
+  <aside class="city-sidebar" aria-label="City workspace tools">
+    <div id="city-citizen" class="city-tools">
+      <section class="city-panel city-tool">
+        <div class="city-panel-head"><h2>City &amp; Neighborhood Advisory</h2></div>
+        <div id="city-languages" class="segmented" role="group" aria-label="Advisory language">
+          <button type="button" data-language="en" aria-pressed="true">English</button>
+          <button type="button" data-language="mr" lang="mr" aria-pressed="false">मराठी</button>
+          <button type="button" data-language="hi" lang="hi" aria-pressed="false">हिन्दी</button>
+        </div>
+        <div id="city-advice" aria-live="polite"><p class="note">Loading advisory…</p></div>
+        <button type="button" id="copy-city-advice" disabled>Copy WhatsApp / SMS Alert</button>
+        <p id="advice-status" class="note" role="status"></p>
+      </section>
+      <section class="city-panel city-tool" aria-labelledby="city-routing-title">
+        <h2 id="city-routing-title">Flood-screened routing</h2>
+        <form id="city-route-form" class="city-form">
+          <div class="city-route-pickers">
+            <label>Origin<select id="start-locality"><option value="">Choose origin</option></select></label>
+            <button type="button" id="pick-start" aria-pressed="false">Pick origin on map</button>
+            <label>Destination<select id="end-locality"><option value="">Choose destination</option></select></label>
+            <button type="button" id="pick-end" aria-pressed="false">Pick destination on map</button>
+          </div>
+          <label>Travel mode<select id="city-vehicle">
+            <option value="pedestrian">Walk · 10 cm</option><option value="two_wheeler">2-Wheeler · 15 cm</option>
+            <option value="car" selected>Car · 25 cm</option><option value="emergency">Ambulance · 40 cm</option>
+          </select></label>
+          <div class="city-inline-actions"><button class="city-button primary" type="submit">Compare Routes</button>
+            <button type="button" id="city-example" title="__EXAMPLE__">City Example Trip</button></div>
+          <p class="note example-label">__EXAMPLE__</p>
+        </form>
+        <div id="city-route-result" aria-live="polite"></div>
+      </section>
+      <section class="city-panel city-tool">
+        <h2>Emergency &amp; helplines</h2>
+        <button id="city-evacuate" type="button" disabled>Route to Nearest Dry Hospital</button>
+        <p id="city-evac-result" class="note" role="status">Select a location to find a modelled hospital route.</p>
+        <div class="city-phones">__PHONES__</div>
+      </section>
+      <section id="city-citizen-watch" class="city-panel city-tool"><h2>Chokepoint conditions</h2><ul id="city-citizen-watch-list" class="city-watchlist"></ul></section>
+    </div>
+    <div id="city-municipal" class="city-tools" hidden>
+      <section class="city-panel city-tool"><h2>City impacts</h2><dl id="city-kpis" class="city-metrics compact-metrics"></dl><p class="note" id="city-ops-detail"></p></section>
+      <section class="city-panel city-tool">
+        <h2>Whole-City What-If</h2>
+        <form id="city-sim-form" class="city-form">
+          <label for="rain-multiplier">Rainfall multiplier <output id="rain-value" for="rain-multiplier">1×</output></label>
+          <input id="rain-multiplier" type="range" min="0.25" max="3" step="0.25" value="1">
+          <p class="note">The whole-city solver models surface runoff. Pipe clogging is available in the fixed Street Lab.</p>
+          <div class="city-inline-actions"><button id="city-place-pump" type="button" aria-pressed="false">Place 300 L/s Pump</button>
+            <button id="city-clear-pump" type="button" hidden>Remove pump</button></div>
+          <p class="note" id="city-pump-location" hidden></p>
+          <div class="city-inline-actions">
+            <button type="button" id="cloudburst">2× Cloudburst</button>
+            <button class="city-button primary" type="submit" id="run-city-sim">Run City Simulation</button>
+            <button type="button" id="reset-city-sim">Reset</button>
+          </div>
+        </form>
+        <p class="note" id="city-sim-status" role="status"></p>
+        <div id="city-sim-comparison" class="city-tool" hidden>
+          <h3>Base run → what-if</h3><dl class="city-metrics compact-metrics" id="sim-impact"></dl>
+        </div>
+      </section>
+      <section class="city-panel city-tool">
+        <h2>Chokepoints &amp; underpasses</h2>
+        <p class="note">Maximum depth in each 3 × 3 macro-cell neighborhood.</p>
+        <ul id="city-watchlist" class="city-watchlist"></ul>
+      </section>
+      <section class="city-panel city-tool">
+        <h2>GIS &amp; situation report</h2>
+        <div class="city-inline-actions"><a class="city-button" id="city-geojson" download>Download GeoJSON (QGIS)</a>
+          <button id="city-sitrep" type="button">Open City SitRep</button></div>
+        <p class="note" id="city-provenance">Copernicus terrain · OSM road network · GFS rainfall</p>
+        <p class="note" id="city-water-balance">Open Audit for the city grid’s water balance and provenance.</p>
+      </section>
+    </div>
+  </aside>
+</div>
+<footer class="city-footer">Three-hour model window. Depth-screened routes require field checks. City extents are model grid bounds. <a href="https://www.openstreetmap.org/copyright">OpenStreetMap roads · ODbL</a></footer>
+<dialog id="city-sitrep-dialog" class="city-dialog" aria-labelledby="city-sitrep-title">
+  <header class="city-panel-head"><h2 id="city-sitrep-title">City Situation Report</h2><form method="dialog"><button>Close</button></form></header>
+  <pre id="city-sitrep-text"></pre>
+  <div class="city-inline-actions"><button type="button" id="copy-city-sitrep" disabled>Copy</button><button type="button" id="print-city-sitrep" disabled>Print</button></div>
+  <p id="city-sitrep-status" role="status" class="note"></p>
+</dialog>
+<dialog id="micro-dialog" class="city-dialog" aria-labelledby="micro-title">
+  <header class="city-panel-head"><div><p class="city-kicker">900 m × 900 m · 30 m cells</p><h2 id="micro-title">30 m Street Zoom</h2></div><form method="dialog"><button>Close</button></form></header>
+  <p id="micro-status" class="note" role="status"></p>
+  <div class="city-micro-layout" id="micro-content" hidden>
+    <div>
+      <div class="micro-map">
+        <canvas id="micro-canvas" width="540" height="540" tabindex="0" aria-label="30 by 30 street grid. Drag to pan or scroll to zoom. Use arrow keys to inspect cells and Enter to select a pump location."></canvas>
+        <div class="micro-zoom-controls" role="group" aria-label="Street zoom controls">
+          <button id="micro-zoom-in" type="button" aria-label="Zoom in">+</button>
+          <button id="micro-zoom-out" type="button" aria-label="Zoom out">−</button>
+          <button id="micro-zoom-reset" type="button" aria-label="Reset zoom">Reset</button>
+          <output id="micro-zoom-level">1.0×</output>
+        </div>
+      </div>
+      <div class="city-timeline"><button type="button" id="micro-grid" aria-pressed="false">Grid</button><input id="micro-time" aria-label="Street zoom forecast frame" type="range" min="0" max="5" value="5" step="1"><output id="micro-clock" for="micro-time"></output></div>
+    </div>
+    <div class="city-tool">
+      <h3 id="micro-location"></h3><p id="micro-comparison"></p><p id="micro-reading" class="note"></p>
+      <p id="micro-method" class="note"></p>
+      <div class="city-inline-actions"><button id="micro-place" type="button" aria-pressed="false">Place 300 L/s Pump</button>
+        <button id="micro-run-pump" type="button" disabled>Re-run 30 m Zoom with Pump</button></div>
+      <p id="micro-pump-impact" class="note" role="status"></p>
+    </div>
+  </div>
+</dialog>
