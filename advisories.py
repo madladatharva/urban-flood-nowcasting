@@ -101,6 +101,7 @@ class AdvisoryContext:
     selected_cell: dict | None = None
     sim_id: str | None = None
     archived: bool = False
+    boundary_forcing: dict | None = None
 
 
 def _one(context, lang):
@@ -168,6 +169,8 @@ def build_advisory(context: AdvisoryContext, lang="en") -> dict:
         "peak_depth_cm": round(context.peak_depth_cm, 2), "affected_streets": context.affected_streets,
         "verified_road_closures": context.verified_road_closures, "selected_cell": context.selected_cell,
     }
+    if context.boundary_forcing:
+        meta["boundary_forcing"] = context.boundary_forcing
     if lang == "all":
         return {**meta, "advisories": {code: _one(context, code) for code in LANGUAGES}}
     return {**meta, **_one(context, lang)}
@@ -292,5 +295,7 @@ def build_city_advisory(summary, time, lang="en", *, locality=None, sim_id=None,
         "affected_chokepoints": [{key: item[key] for key in site_fields} for item in affected],
         "official_helplines": contacts,
     }
+    if summary.get("boundary_forcing"):
+        payload["boundary_forcing"] = summary["boundary_forcing"]
     return ({**payload, "advisories": {code: render(code) for code in LANGUAGES}} if lang == "all"
             else {**payload, **render(lang)})

@@ -44,6 +44,7 @@ class GridStep:
     junction_peak_storage_litres: tuple[float, ...] = ()
     junction_overflow_litres: tuple[float, ...] = ()
     junction_first_overflow_seconds: tuple[float | None, ...] = ()
+    upstream_cell_litres: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,13 +75,18 @@ def _edge_index(row: int, column: int, rows: int, columns: int, label: str) -> i
 
 
 def _boundary_volumes(
-    inflows: Sequence[BoundaryInflow], rows: int, columns: int, steps: int, step_minutes: float,
+    inflows: Sequence[BoundaryInflow], rows: int, columns: int, steps: int, step_minutes: float, *, interior=False,
 ) -> dict[int, tuple[float, ...]]:
     volumes_by_cell = {}
     litres_per_rate = step_minutes * 60 * 1000
     for entry in inflows:
         row, column = entry.row, entry.column
-        cell = _edge_index(row, column, rows, columns, "Upstream inflow")
+        if interior:
+            if not (0 <= row < rows and 0 <= column < columns):
+                raise ValueError("Floodplain inflow must be inside the grid.")
+            cell = row * columns + column
+        else:
+            cell = _edge_index(row, column, rows, columns, "Upstream inflow")
         if cell in volumes_by_cell:
             raise ValueError(f"Upstream inflow cell ({row}, {column}) is listed more than once.")
         if len(entry.flow_m3s) != steps:
@@ -294,6 +300,7 @@ def simulate_grid(
             junction_peak_storage_litres=tuple(junction_peak_l),
             junction_overflow_litres=tuple(junction_overflow_l),
             junction_first_overflow_seconds=tuple(first_overflow_seconds),
+            upstream_cell_litres=tuple(inflows.items()),
             drivers=CellDrivers(rain_mm, *(tuple((values / cell_area_m2).tolist()) for values in (
                 infiltrated, net_runoff, drain_intake, drain_overflow, pump_removed,
             ))),

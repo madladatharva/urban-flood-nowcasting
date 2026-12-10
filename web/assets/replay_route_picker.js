@@ -579,7 +579,7 @@ function connectCitizenReports({ apiBase, redraw, refreshRoutes, stopRoutePickin
   return {state, refresh, select, setWorkspace, stopPicking: () => { if (state.picking) setPicking(false); }};
 }
 
-function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, onTriage, map, dryForcing}) {
+function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, onTriage, showImportedDrains, map, dryForcing, pilot}) {
   const id = name => document.getElementById(name);
   const panel = id("municipal-tools");
   const rain = id("whatif-rain");
@@ -588,11 +588,22 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
   const capacity = id("pump-capacity");
   const place = id("place-pump");
   const run = id("run-whatif");
+  const optimize = id("find-optimal-pumps");
+  const drop = id("pipe-drop");
+  const filePicker = id("pipe-file");
+  const upload = id("pipe-pick");
+  const pipeSummary = id("pipe-summary");
+  const pipeError = id("pipe-error");
+  let uploadRevision = 0;
+  let customNetwork = null;
+  let customJunctions = [];
+  for (const format of ["json", "geojson"]) id("pipe-template-" + format).href = apiBase + "network-template?format=" + format;
+  const boundary = uiBoundaryForcing(id("pilot-boundary-forcing"), pilot, inputsChanged);
   const status = id("whatif-status");
   const hotspots = id("triage-hotspots");
   const brief = id("dispatch-dialog");
   const text = id("dispatch-text");
-  const state = {scenario: null, simulation: null, pumps: [], picking: false, junctionClogs: {}};
+  const state = {scenario: null, simulation: null, pumps: [], picking: false, junctionClogs: Object.create(null)};
   const lookups = new Map();
   let frame;
   let running = null;
@@ -628,8 +639,13 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
   function clearSimulation() {
     running?.abort();
     running = null;
-    run.disabled = false;
+    run.disabled = optimize.disabled = upload.disabled = false;
+    id("whatif-recommendations").replaceChildren();
     state.simulation = null;
+    if (customNetwork) {
+      pipeSummary.textContent = "Custom pipe file selected. Run again to apply it.";
+      pipeSummary.hidden = false;
+    }
     id("whatif-impact").hidden = true;
   }
 
@@ -687,27 +703,52 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
     place.focus();
   }
 
-  async function runSimulation() {
+  async function runSimulation(automatic = false, imported = null) {
     const request = new AbortController();
     running?.abort();
     running = request;
     setPicking(false);
-    run.disabled = true;
-    status.textContent = "Running the six-frame intervention…";
+    run.disabled = optimize.disabled = upload.disabled = true;
+    pipeError.hidden = true;
+    const network = imported ?? customNetwork;
+    status.textContent = automatic ? "Evaluating pump locations…" : "Running the six-frame intervention…";
     try {
       const forcing = Number(testRain.value) > 0
         ? {rainfall_mm: Array(6).fill(Number(testRain.value))}
         : {rainfall_multiplier: Number(rain.value)};
-      const response = await fetch(apiBase + "simulate", {
+      const pumps = automatic ? {
+        pump_count: Number(id("whatif-auto-count").value), capacity_l_per_s: 300,
+        objective: id("whatif-auto-objective").value,
+      } : {pumps: state.pumps.map(({row, col, capacity_l_per_s}) => ({row, col, capacity_l_per_s}))};
+      const response = await fetch(apiBase + (automatic ? "optimize-pumps" : "simulate"), {
         method: "POST", headers: {"Content-Type": "application/json"}, signal: request.signal,
-        body: JSON.stringify({base_scenario: state.scenario, ...forcing,
-                              global_clog_pct: clog.disabled ? 0 : Number(clog.value), pumps: state.pumps,
-                              junction_clogs: state.junctionClogs}),
+        body: JSON.stringify({base_scenario: state.scenario, ...forcing, ...boundary.read(), ...pumps,
+                              global_clog_pct: clog.disabled ? 0 : Number(clog.value),
+                              junction_clogs: imported ? {} : state.junctionClogs,
+                              ...(network ? {custom_network: network} : {})}),
       });
       const result = await response.json();
       if (running !== request) return;
       if (!response.ok) throw new Error(result.message);
       state.simulation = result;
+      if (result.custom_network_summary) {
+        if (imported) state.junctionClogs = Object.create(null);
+        customNetwork = network;
+        customJunctions = result.custom_network_overlay.inlets.map(inlet => inlet.name);
+        clog.disabled = false;
+        const counts = result.custom_network_summary;
+        pipeSummary.textContent = "Custom GIS network loaded: " + counts.junction_count + " junctions, " +
+          counts.pipe_count + " pipes — solved in " + result.compute_ms.toFixed(1) + " ms";
+        pipeSummary.hidden = false;
+        showImportedDrains();
+      }
+      if (automatic) {
+        state.pumps = result.parameters.pumps.map(pump => ({...pump, optimized: true}));
+        renderPumps();
+      }
+      uiPumpResults(id("whatif-recommendations"), result.recommended_pumps || []);
+      id("whatif-road-basis").textContent = automatic ?
+        "Flagged roads, any frame at 15 cm+" : "Flagged roads, final frame at 10 cm+";
       const impact = result.impact;
       id("whatif-peak").textContent = impact.peak_depth_before_cm.toFixed(2) + " → " + impact.peak_depth_after_cm.toFixed(2) + " cm";
       id("whatif-road").textContent = litres.format(impact.flagged_road_metres_before) + " → "
@@ -716,17 +757,24 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
       id("whatif-hazards").textContent = signed(impact.cells_ge_15cm_after - impact.cells_ge_15cm_before)
         + " / " + signed(impact.cells_ge_25cm_after - impact.cells_ge_25cm_before);
       id("whatif-pumped").textContent = litres.format(impact.total_pumped_litres) + " L";
-      id("whatif-runtime").textContent = result.compute_ms.toFixed(1) + " ms";
-      uiToast("Live simulation solved in " + result.compute_ms.toFixed(1) + " ms");
+      id("whatif-runtime").textContent = result.compute_ms.toFixed(1) + " ms" +
+        (automatic ? " · " + result.evaluations_run + " simulations" : "");
+      uiToast(imported ? pipeSummary.textContent : "Live simulation solved in " + result.compute_ms.toFixed(1) + " ms");
       id("whatif-impact").hidden = false;
-      status.textContent = "What-if active. The map, routes and refuge search now use these depths.";
+      const placed = automatic ? result.recommended_pumps.length + " of " + result.requested_pump_count +
+        " pumps placed. " : "";
+      const imposed = result.boundary_forcing ? result.boundary_forcing.label + ". " : "";
+      status.textContent = placed + imposed + "What-if active for the map, routes and refuge search.";
       redraw();
     } catch (error) {
-      if (running === request) status.textContent = error.message || "The what-if simulation failed.";
+      if (running === request) {
+        status.textContent = error.message || "The what-if simulation failed.";
+        if (imported) showPipeError(status.textContent);
+      }
     } finally {
       if (running === request) {
         running = null;
-        run.disabled = false;
+        run.disabled = optimize.disabled = upload.disabled = false;
       }
     }
   }
@@ -738,11 +786,11 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
         status.textContent = "Loaded drainage scenario changed. Run again to test interventions.";
       }
       state.scenario = scenario;
-      state.junctionClogs = {};
+      state.junctionClogs = Object.create(null);
       junctionKey = "";
       const label = {baseline: "No drains", network: "Open illustrative network", blocked: "Blocked outfalls"}[scenario];
       id("whatif-base").textContent = "Base scenario: " + label;
-      clog.disabled = scenario === "baseline";
+      clog.disabled = scenario === "baseline" && !customNetwork;
     }
     const simId = state.simulation?.sim_id;
     frame = new URLSearchParams({time, scenario, ...(simId ? {sim_id: simId} : {})});
@@ -796,10 +844,11 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
       row.append(name,fill,overflow);
       return row;
     }));
-    const names = junctions.map(item => item.junction_id).sort();
+    const names = (customNetwork ? [...customJunctions] : junctions.map(item => item.junction_id)).sort();
     id("junction-options").hidden = names.length === 0;
-    if (junctionKey === names.join("|")) return;
-    junctionKey = names.join("|");
+    const key = JSON.stringify(names);
+    if (junctionKey === key) return;
+    junctionKey = key;
     id("junction-controls").replaceChildren(...names.map(name => {
       const label = document.createElement("label");
       label.className = "route-option";
@@ -818,17 +867,67 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
     }));
   }
 
+  function showPipeError(message) {
+    pipeError.textContent = message;
+    pipeError.hidden = false;
+  }
+
+  async function importPipeFile(file) {
+    if (!file || running) return;
+    const revision = ++uploadRevision;
+    pipeError.hidden = true;
+    if (file.size > 256 * 1024) {
+      showPipeError("Choose a pipe network file no larger than 256 KiB.");
+      return;
+    }
+    let document;
+    try {
+      document = JSON.parse(await file.text());
+      if (!document || typeof document !== "object" || Array.isArray(document)) throw new Error();
+    } catch {
+      if (revision === uploadRevision) showPipeError("Choose a valid JSON or GeoJSON file containing an object.");
+      return;
+    }
+    if (revision === uploadRevision && !running) await runSimulation(false, document);
+  }
+
+  upload.addEventListener("click", () => filePicker.click());
+  filePicker.addEventListener("change", () => {
+    importPipeFile(filePicker.files[0]);
+    filePicker.value = "";
+  });
+  drop.addEventListener("dragover", event => {
+    event.preventDefault();
+    if (!running) drop.dataset.drag = "";
+  });
+  drop.addEventListener("dragleave", event => {
+    if (!drop.contains(event.relatedTarget)) delete drop.dataset.drag;
+  });
+  drop.addEventListener("drop", event => {
+    event.preventDefault();
+    delete drop.dataset.drag;
+    if (event.dataTransfer.files.length > 1) showPipeError("Upload one pipe network file at a time.");
+    else importPipeFile(event.dataTransfer.files[0]);
+  });
+
   place.addEventListener("click", () => { setPicking(!state.picking); redraw(); });
   rain.addEventListener("input", inputsChanged);
   testRain.addEventListener("change", inputsChanged);
   clog.addEventListener("input", inputsChanged);
-  run.addEventListener("click", runSimulation);
+  run.addEventListener("click", () => runSimulation());
+  optimize.addEventListener("click", () => runSimulation(true));
   id("reset-whatif").addEventListener("click", () => {
+    uploadRevision += 1;
+    customNetwork = null;
+    customJunctions = [];
+    pipeSummary.hidden = pipeError.hidden = true;
+    clog.disabled = state.scenario === "baseline";
     state.pumps = [];
-    state.junctionClogs = {};
+    state.junctionClogs = Object.create(null);
     junctionKey = "";
     for (const select of id("junction-controls").querySelectorAll("select")) select.value = "";
     rain.value = 1;
+    boundary.reset();
     testRain.value = 0;
     clog.value = 0;
     rain.dispatchEvent(new Event("input"));

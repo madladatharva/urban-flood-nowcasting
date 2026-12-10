@@ -1,8 +1,11 @@
-"""Switch whole three-pilot forecast snapshots and refresh GFS in the background."""
+"""Switch three-pilot snapshots and refresh GFS plus a weather comparison in the background."""
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+import json
+from math import fsum
+from tempfile import NamedTemporaryFile
 import logging
 import os
 import signal
@@ -14,7 +17,10 @@ from uuid import uuid4
 
 from rasterio.errors import RasterioError
 
-from nowcast import lock_build_directory
+from gfs_forecast import read_accumulation, run_name
+from monsoon_benchmark import PACK_ID, PACK_LABEL, read_pack
+from nowcast import lock_build_directory, next_window
+from open_meteo import CITY_CENTRES, LOCATIONS, fetch_precipitation, summarize_ensemble
 from routing import IST, utc_stamp
 from whatif import SimulationCache
 
@@ -76,32 +82,81 @@ class RunSnapshot:
 
 def run_summary(run_id, label, kind, replays):
     pilots = {}
+    now = datetime.now(UTC)
     for replay in replays.values():
         audit = replay.pilot_audit or {}
         scenarios = audit.get("physics", {}).get("scenarios", {})
         peak = (max(item["peak_depth_cm"] for item in scenarios.values()) if scenarios else
                 max(max(frame) for scenario in replay.scenarios.values() for frame in scenario.values()))
         rain = audit.get("rainfall", {}).get("forecast_total_mm")
-        pilots[replay.pilot_id] = {"total_rain_mm": rain, "max_depth_cm": peak, "source": replay.rainfall_source}
+        window = replay.window_status(now)
+        pilots[replay.pilot_id] = {"total_rain_mm": rain, "max_depth_cm": peak, "source": replay.rainfall_source,
+                                  "window_start_utc": window["start_utc"], "window_end_utc": window["end_utc"]}
     reference = next(iter(replays.values()))
-    window = reference.window_status(datetime.now(UTC))
+    windows = {(row["window_start_utc"], row["window_end_utc"]) for row in pilots.values()}
     known_rain = [item["total_rain_mm"] for item in pilots.values() if item["total_rain_mm"] is not None]
     return {
-        "id": run_id, "label": label, "kind": kind, "token": uuid4().hex, "window_start_utc": window["start_utc"],
-        "window_end_utc": window["end_utc"], "source": reference.rainfall_source,
+        "id": run_id, "label": label, "kind": kind, "token": uuid4().hex, "window_start_utc": min(start for start, _ in windows),
+        "window_end_utc": max(end for _, end in windows), "source": reference.rainfall_source,
+        "window_mode": "per_pilot" if len(windows) > 1 else "synchronized",
         "max_depth_cm": max(item["max_depth_cm"] for item in pilots.values()),
         # Rain is a depth per pilot. The summary uses the wettest pilot rather than adding depths across cities.
         "total_rain_mm": max(known_rain, default=None), "pilots": pilots,
     }
 
 
+def gfs_totals(snapshot, start):
+    totals = {f"pilot:{pilot}": info["total_rain_mm"] for pilot, info in snapshot.summary["pilots"].items()}
+    cycle_text = next(iter(snapshot.replays.values())).model_initialized_at_utc
+    if not cycle_text:
+        return totals
+    cycle = datetime.fromisoformat(cycle_text)
+    try:
+        folder = ROOT / "data" / "gfs" / run_name(cycle, start)
+        end = datetime.fromisoformat(snapshot.summary["window_end_utc"])
+        samples = []
+        for time in (start, end):
+            lead = int((time - cycle).total_seconds() / 3600)
+            path = folder / f"gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03}.grib2"
+            samples.append(read_accumulation(path.read_bytes(), cycle, time, centres=CITY_CENTRES))
+        first, last = samples
+        totals.update({f"city:{key}": last[key][2] - first[key][2] for key in CITY_CENTRES
+                       if last[key][:2] == first[key][:2] and last[key][2] >= first[key][2]})
+    except (OSError, ValueError, RasterioError) as error:
+        logging.warning("Could not read GFS city-centre rain: %s", error)
+    return totals
+
+
+def write_ensemble(folder, summary):
+    with NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        temporary.write_text(json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(folder / "ensemble.json")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_ensemble(folder, run):
+    try:
+        data = json.loads((folder / "ensemble.json").read_text(encoding="utf-8"))
+        if (isinstance(data, dict) and data.get("status") in {"complete", "partial", "unavailable"}
+                and isinstance(data.get("locations"), dict)
+                and all(data.get(key) == run[key] for key in ("window_start_utc", "window_end_utc"))):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 class RunManager:
     def __init__(self, startup, loader, reports_db, *, runs_root=None, live_root=LIVE_ROOT,
-                 live_fetcher=fetch_noaa_run):
+                 live_fetcher=fetch_noaa_run, weather_fetcher=None, benchmark_path=None):
         self.loader = loader
         self.reports_db = reports_db
         self.live_root = Path(live_root).resolve()
         self.live_fetcher = live_fetcher
+        self.weather_fetcher = fetch_precipitation if weather_fetcher is None and live_fetcher is fetch_noaa_run else weather_fetcher
         self._lock = Lock()
         self._stop = Event()
         self._worker = None
@@ -111,29 +166,33 @@ class RunManager:
         initial = self._load(Path(startup).resolve(), "archive" if Path(startup).name == JULY_BENCHMARK else None)
         self._runs = {initial.id: initial}
         self._active = initial
-        self._discover(Path(runs_root).resolve() if runs_root else None)
+        self._discover(Path(runs_root).resolve() if runs_root else None, benchmark_path)
 
     def _load(self, folder, run_id=None):
         with lock_build_directory(folder.parent, shared=True):
             replays, pages = self.loader(folder)
+            imerg = read_pack(folder)
         reference = next(iter(replays.values()))
         window = reference.window_status(datetime.now(UTC))
         live = run_id == "live" or "NOMADS" in (reference.rainfall_source or "")
         benchmark = folder.name == JULY_BENCHMARK and not live
         kind = "live" if live else "archive" if window["state"] in ("historical_replay", "archived") else "loaded"
-        run_id = run_id or ("live" if live else "archive" if kind == "archive" else "loaded")
+        run_id = PACK_ID if imerg else run_id or ("live" if live else "archive" if kind == "archive" else "loaded")
         start = datetime.fromisoformat(window["start_utc"]).astimezone(IST)
         end = datetime.fromisoformat(window["end_utc"]).astimezone(IST)
         end_label = end.strftime("%H:%M" if start.date() == end.date() else "%d %b %H:%M")
         label = (f"Live GFS · {start:%d %b %Y, %H:%M}–{end_label} IST" if live else
-                 "Jul 2024 Flood Benchmark" if benchmark else
+                 PACK_LABEL if imerg else "Jul 2024 Forecast (NOAA GFS)" if benchmark else
                  f"Archive · {start:%d %b %Y %H:%M IST}" if kind == "archive" else
                  f"Loaded forecast · {start:%d %b %H:%M IST}")
         for replay in replays.values():
             replay.reports_db = self.reports_db
-        return RunSnapshot(run_id, label, kind, folder, replays, pages, run_summary(run_id, label, kind, replays))
+        summary = run_summary(run_id, label, kind, replays)
+        if live and (ensemble := read_ensemble(folder, summary)) is not None:
+            summary["ensemble_summary"] = ensemble
+        return RunSnapshot(run_id, label, kind, folder, replays, pages, summary)
 
-    def _discover(self, runs_root):
+    def _discover(self, runs_root, benchmark_path):
         roots = dict.fromkeys(root for root in (runs_root, self.live_root) if root and root.is_dir())
         folders = set()
         for root in roots:
@@ -141,6 +200,8 @@ class RunManager:
                 if directory.is_dir():
                     folders.update(path.resolve() for path in directory.iterdir()
                                    if path.is_dir() and (path / "kurla.tif").is_file())
+        if benchmark_path and (benchmark_path / "pack.json").is_file():
+            folders.add(benchmark_path.resolve())
         folders.discard(self._active.folder)
         for folder in sorted(folders, reverse=True):
             run_id = folder.name
@@ -179,7 +240,8 @@ class RunManager:
         return {"active_run_id": active.id,
                 "active_run_token": active.summary["token"],
                 "runs": [dict(item.summary) for item in others + live],
-                "live_fetch": self._fetch.copy()}
+                "live_fetch": self._fetch.copy(),
+                "ensemble_summary": active.summary.get("ensemble_summary") or self._fetch.get("ensemble_summary")}
 
     def status(self):
         with self._lock:
@@ -204,17 +266,20 @@ class RunManager:
                 return self._fetch.copy()
             self._fetch = {"state": "fetching", "started_at_utc": utc_stamp(datetime.now(UTC)),
                            "finished_at_utc": None, "error": None, "run_id": None,
-                           "message": "Downloading NOAA GFS and building three pilot maps…"}
+                           "message": "Fetching NOAA GFS and Open-Meteo for the three-hour forecast…"}
             self._worker = Thread(target=self._refresh, args=(force, self._selection), daemon=True, name="gfs-refresh")
             self._worker.start()
             return self._fetch.copy()
 
     def _refresh(self, force, selection):
+        start = next_window(datetime.now(UTC))
+        loaded, message = None, None
         try:
             folder = self.live_fetcher(self.live_root, force, self._stop)
             if self._stop.is_set():
                 return
             loaded = self._load(folder, "live")
+            start = datetime.fromisoformat(loaded.summary["window_start_utc"])
         except Exception as error:
             if isinstance(error, LiveFetchError):
                 message = str(error)
@@ -223,9 +288,30 @@ class RunManager:
             else:
                 logging.exception("Live forecast could not be installed")
                 message = "The NOAA GFS run could not be verified. The previous run is still available."
-            with self._lock:
-                self._finish("error", message, error=message)
+        if self._stop.is_set():
             return
+        meteo = {}
+        if self.weather_fetcher is not None:
+            try:
+                meteo = {key: fsum(values) for key, values in self.weather_fetcher(LOCATIONS, start).items()}
+            except (OSError, ValueError) as error:
+                logging.warning("Open-Meteo refresh failed: %s", error)
+        ensemble = summarize_ensemble(start, gfs_totals(loaded, start) if loaded else {}, meteo)
+        if loaded is None:
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                if meteo:
+                    self._finish("partial", "Open-Meteo is available in Audit. The current flood model stays active.",
+                                 ensemble_summary=ensemble, error=message)
+                else:
+                    self._finish("error", message, ensemble_summary=ensemble, error=message)
+            return
+        loaded = replace(loaded, summary={**loaded.summary, "ensemble_summary": ensemble})
+        try:
+            write_ensemble(loaded.folder, ensemble)
+        except OSError as error:
+            logging.warning("Could not save the ensemble comparison: %s", error)
         with self._lock:
             if self._stop.is_set():
                 return
@@ -240,7 +326,10 @@ class RunManager:
             self._runs["live"] = loaded
             if selection == self._selection:
                 self._activate(loaded)
-            self._finish("ready", "Live NOAA GFS is ready.", run_id="live")
+            message = "Live NOAA GFS is ready."
+            if self.weather_fetcher is not None and ensemble["status"] != "complete":
+                message += " The Audit shows partial forecast coverage."
+            self._finish("ready", message, run_id="live", ensemble_summary=ensemble)
 
     def _finish(self, state, message, **fields):
         self._fetch.update(state=state, message=message, finished_at_utc=utc_stamp(datetime.now(UTC)), **fields)

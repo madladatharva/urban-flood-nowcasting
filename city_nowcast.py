@@ -24,8 +24,10 @@ from advisories import build_city_advisory, depth_level
 from city_areas import CITY_AREAS, CITY_CRS, CityTerrain, city_grid, load_city_terrain, load_localities
 from city_routing import CityRouting
 from city_triage import summarize_city, watchlist
+from forcing import FIELDS, city_inflow_cells, parse_forcing
 from gis_export import city_geojson, city_sitrep
 from gfs_forecast import accumulation_bands, run_name, utc_hour
+from monsoon_benchmark import PACK_ID, SOURCE as IMERG_SOURCE, frame_times as imerg_frame_times
 from grid_numpy import SurfaceBalance, SurfaceRun, simulate_surface
 from micro_zoom import micro_zoom
 from nowcast import lock_build_directory, publish_maps
@@ -91,13 +93,13 @@ def read_city_gfs(terrains, folder, cycle, start):
     return result
 
 
-def solve(terrain, rainfall, pumps=()):
+def solve(terrain, rainfall, pumps=(), *, inflows=(), locked_coast=None):
     shape = terrain.land.shape
     options = SOLVER_OPTIONS
     begin = perf_counter()
     result = simulate_surface(
         terrain.elevation, rainfall, cell_size_m=terrain.area.cell_size_m, sea_mask=terrain.sea,
-        active_mask=terrain.valid, pumps=pumps,
+        active_mask=terrain.valid, pumps=pumps, floodplain_inflows=inflows, locked_coast=locked_coast,
         impervious_fraction=np.full(shape, options["impervious_fraction"]),
         infiltration_rate_mm_per_hr=np.full(shape, options["infiltration_mm_per_hr"]),
         manning_n=np.full(shape, options["manning_n"]),
@@ -219,6 +221,7 @@ class CitySimulation:
     rainfall: np.ndarray
     compute_ms: float
     rainfall_multiplier: float | None = None
+    boundary_forcing: dict | None = None
 
 
 class CityRun:
@@ -268,6 +271,7 @@ class CityRun:
                                                          "sea_cells", "no_data_cells")},
             "valid_times_utc": self.metadata["valid_times_utc"], "compute_ms": round(sim.compute_ms, 3),
             "rainfall_multiplier": sim.rainfall_multiplier,
+            **({"boundary_forcing": sim.boundary_forcing} if sim.boundary_forcing else {}),
             "rainfall_source": self.metadata["rainfall_source"], "localities": risks,
             "chokepoint_watchlist": [site for site in risks if site["kind"] == "chokepoint"],
         }
@@ -311,7 +315,9 @@ class CityRun:
         return start, end, {"start_snap_distance_m": start_distance, "end_snap_distance_m": end_distance}
 
     def simulate(self, body):
-        expect_fields(body, {"rainfall_multiplier", "rainfall_mm", "pumps"})
+        expect_fields(body, {"rainfall_multiplier", "rainfall_mm", "pumps"} | FIELDS)
+        terrain = self.terrain
+        forcing = parse_forcing(terrain.area.key, body, city=True)
         if "rainfall_mm" in body:
             if "rainfall_multiplier" in body:
                 raise ValueError("Choose either a multiplier or six uniform rainfall amounts.")
@@ -341,16 +347,38 @@ class CityRun:
             else:
                 raise ValueError("Each pump needs row/col or lat/lon and capacity_l_per_s.")
             locations.append((row, col, rate))
-        result, elapsed = solve(self.terrain, rain, locations)
+        cells = ()
+        if forcing.overbank_spill_m3s:
+            cells = city_inflow_cells(forcing.area, terrain.elevation, terrain.land, terrain.affine, CITY_CRS)
+            if not cells:
+                raise ValueError("No covered land cells intersect this city's planning inflow corridor.")
+        closed = forcing.locked_coast(terrain.elevation, terrain.land, terrain.sea)
+        boundary = forcing.metadata(inlets=cells, locked_cells=int(closed.sum()))
+        result, elapsed = solve(terrain, rain, locations, inflows=forcing.inflows(cells, STEPS), locked_coast=closed)
         sim_id = uuid4().hex
-        sim = CitySimulation(result, rain, elapsed, multiplier)
+        sim = CitySimulation(result, rain, elapsed, multiplier, boundary)
         with self._lock:
             self._cache[sim_id] = sim
             while len(self._cache) > 12:
                 self._cache.popitem(last=False)
+        corridor_impact = {}
+        if cells:
+            rows, cols = zip(*cells)
+            corridor_impact = {
+                "baseline_peak_receiving_cell_depth_cm": round(float(self.baseline.run.depth_cm[:, rows, cols].max()), 3),
+                "peak_receiving_cell_depth_cm": round(float(result.depth_cm[:, rows, cols].max()), 3),
+            }
+        extent = ((result.depth_cm >= 10) & terrain.land).sum(axis=(1, 2)) * terrain.area.cell_size_m ** 2 / 1e6
         return {"sim_id": sim_id, "compute_ms": round(elapsed, 3), "rainfall_multiplier": multiplier,
-                "impact": {"baseline_peak_depth_cm": round(float(self.baseline.run.depth_cm.max()), 3),
+                **({"boundary_forcing": boundary, "cell_drivers": [
+                    {"time": utc_stamp(time), "inflow_cells": [
+                        {"row": cell // terrain.land.shape[1], "col": cell % terrain.land.shape[1], "litres": amount}
+                        for cell, amount in sources]}
+                    for time, sources in zip(self.times, result.upstream_cell_litres or ((),) * STEPS, strict=True)
+                ]} if boundary else {}),
+                "impact": {**corridor_impact, "baseline_peak_depth_cm": round(float(self.baseline.run.depth_cm.max()), 3),
                            "peak_depth_cm": round(float(result.depth_cm.max()), 3),
+                           "max_flooded_land_km2_ge_10cm": round(float(extent.max()), 5),
                            "total_pumped_litres": sum(b.pump_discharge_litres for b in result.balances),
                            "max_absolute_water_balance_error_l": max(abs(b.balance_error_litres) for b in result.balances)},
                 "valid_times_utc": self.metadata["valid_times_utc"], "balances": [asdict(b) for b in result.balances]}
@@ -391,6 +419,24 @@ class CityRunSelection:
         self._cache = OrderedDict()
 
     def select(self, snapshot):
+        if snapshot is not None and snapshot.id == PACK_ID:
+            revision = snapshot.summary["token"]
+            with self._lock:
+                if revision not in self._cache:
+                    try:
+                        data_dir = next(iter(self.archive.values())).data_dir if self.archive else Path("data")
+                        cities = load_city_runs(snapshot.folder, data_dir)
+                        if any(city.times != imerg_frame_times(city.terrain.area.pilot)
+                               or city.metadata["rainfall_source"]["name"] != IMERG_SOURCE for city in cities.values()):
+                            raise ValueError("The Whole-City pack does not match the IMERG windows.")
+                        self._cache[revision] = cities, ""
+                    except (OSError, ValueError, RasterioError):
+                        self._cache[revision] = {}, "The IMERG Whole-City cache is missing or invalid."
+                result = self._cache[revision]
+                self._cache.move_to_end(revision)
+                if len(self._cache) > 3:
+                    self._cache.popitem(last=False)
+                return result
         if snapshot is None or not self.archive:
             return self.archive, ""
         start = datetime.fromisoformat(snapshot.summary["window_start_utc"])

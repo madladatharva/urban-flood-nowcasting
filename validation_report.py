@@ -22,11 +22,12 @@ PHYSICS = {
 }
 PROVENANCE = (
     ("NOAA GFS", "LIVE API", "Live mode uses NOMADS. The benchmark uses NOAA’s public archive. One 0.25° cell per pilot. Hourly totals are split into two equal half-hours."),
-    ("NASA GPM IMERG", "REAL STATIC", "Local Final V07 satellite rainfall estimates at 0.1°. Used as a rainfall reference when the file covers every interval. This is a satellite estimate."),
+    ("Open-Meteo", "LIVE API", "Precipitation at pilot and city centres. Used for forecast agreement in the Audit."),
+    ("NASA GPM IMERG", "REAL STATIC", "Local Final V07 satellite rainfall estimates at 0.1°. Drives the Monsoon Deluge replay and provides a rainfall reference for matching GFS windows."),
     ("Copernicus GLO-30 DEM", "REAL STATIC", "Approximately 30 m surface elevation. Fine kerbs, road crowns and underpass profiles are unresolved."),
     ("OpenStreetMap roads and land cover", "REAL STATIC", "Local OSM extract. Coverage and mapping dates vary. Land-cover classes select assumed infiltration and roughness values."),
     ("OSM critical facilities", "REAL STATIC", "Mapped facilities with modelled road access. Opening, capacity and official refuge designation remain unverified."),
-    ("Stormwater pipe network", "ILLUSTRATIVE SYNTHETIC — SWAP-IN READY", "Illustrative inlets, storage and pipe capacities. Municipal GIS assets can be prepared for the existing junction/pipe JSON schema, with one outgoing pipe per junction."),
+    ("Stormwater pipe network", "ILLUSTRATIVE SYNTHETIC — SWAP-IN READY", "Illustrative inlets, storage and pipe capacities. What-if runs accept municipal JSON or WGS84 GeoJSON, with one outgoing pipe per junction."),
     ("Citizen reports", "LIVE USER INPUT", "Local SQLite reports. Matched verified depths are a community agreement check. The default severity depths are estimates."),
 )
 
@@ -64,7 +65,8 @@ def compare_rainfall(pilot_id, baseline, data_dir):
     total = rainfall_total(baseline)
     result = {"forecast_total_mm": total, "forecast_source": source or None}
     if not source.startswith("NOAA GFS") or not baseline.get("forecast_issued_at_utc"):
-        return {**result, "status": "not_gfs_input"}
+        return ({**result, "status": "imerg_replay", "imerg_total_mm": total}
+                if source.startswith("NASA GPM IMERG") else {**result, "status": "not_gfs_input"})
     start = datetime.fromisoformat(baseline["start"])
     end = datetime.fromisoformat(baseline["frames"][-1]["time"])
     dates = dict.fromkeys((start.astimezone(IST).date(), end.astimezone(IST).date(),
@@ -149,7 +151,7 @@ def citizen_metrics(replay):
     }
 
 
-def validation_payload(audits, *, run=None, citizens=None):
+def validation_payload(audits, *, run=None, citizens=None, latest_ensemble=None):
     audits = list(audits)
     scenarios = [scenario for audit in audits for scenario in audit["physics"]["scenarios"].values()]
     residuals = [row["max_absolute_water_balance_error_l"] for row in scenarios
@@ -167,6 +169,9 @@ def validation_payload(audits, *, run=None, citizens=None):
         ) / count if count else None
     return {
         "run": run, "method": PHYSICS,
+        "ensemble_summary": (run or {}).get("ensemble_summary") or latest_ensemble,
+        "ensemble_for_active_run": bool((run or {}).get("ensemble_summary")),
+        "latest_live_ensemble": latest_ensemble,
         "max_absolute_water_balance_error_l": max(residuals, default=None),
         "recorded_residual_count": sum(row["recorded_residual_count"] for row in scenarios),
         "frame_count": sum(row["frame_count"] for row in scenarios),
@@ -180,7 +185,7 @@ def validation_payload(audits, *, run=None, citizens=None):
     }
 
 
-def run_validation(replays, *, run=None):
+def run_validation(replays, *, run=None, latest_ensemble=None):
     available = [replay for replay in replays if replay.pilot_audit is not None]
-    return validation_payload((replay.pilot_audit for replay in available), run=run,
+    return validation_payload((replay.pilot_audit for replay in available), run=run, latest_ensemble=latest_ensemble,
                               citizens={replay.pilot_id: citizen_metrics(replay) for replay in available})

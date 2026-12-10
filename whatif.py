@@ -12,7 +12,9 @@ from uuid import uuid4
 import numpy as np
 
 from cell_drivers import frame_drivers
+from forcing import FIELDS, BoundaryForcing, merge_inflows, parse_forcing, pilot_inflow_cells
 from grid import DEFAULT_SUBSTEP_SECONDS, BoundaryInflow, BoundaryOutlet, simulate_grid
+from network_import import NetworkImport, parse_network
 from rainfall import REPLAY_STEPS, STEP_MINUTES
 from routing import utc_stamp
 from shelters import high_ground_points
@@ -75,10 +77,10 @@ class SimulationInputs:
     reference_telemetry: dict = field(default_factory=dict, init=False)
     _lock: Lock = field(default_factory=Lock, init=False)
 
-    def solve(self, rainfall, network, pumps=()):
+    def solve(self, rainfall, network, pumps=(), *, inflows=None):
         return simulate_grid(
             self.elevations, rainfall, cell_area_m2=self.roads.cell_size ** 2, step_minutes=STEP_MINUTES,
-            network=network, pumps=pumps, boundary_inflows=self.boundary_inflows,
+            network=network, pumps=pumps, boundary_inflows=self.boundary_inflows if inflows is None else inflows,
             boundary_outlets=self.boundary_outlets, substep_seconds=self.substep_seconds, **self.surface_parameters,
         )
 
@@ -124,6 +126,8 @@ class Experiment:
     global_clog_pct: float
     junction_clogs: dict[str, float]
     pumps: tuple[dict, ...]
+    boundary: BoundaryForcing
+    custom_network: NetworkImport | None = None
 
 
 def _number(value, label, lower, upper):
@@ -146,7 +150,8 @@ def _junction_clogs(raw, network):
         if not isinstance(item, dict) or item.keys() != {"junction_id", "clog_pct"}:
             raise ValueError("Each junction override needs junction_id and clog_pct.")
         name = item["junction_id"]
-        if type(name) is int or (isinstance(name, str) and name.isascii() and name.isdigit() and len(name) <= 6):
+        if type(name) is int or (isinstance(name, str) and name not in names and name.isascii()
+                                 and name.isdigit() and len(name) <= 6):
             index = int(name)
             name = names[index] if 0 <= index < len(names) else None
         if not isinstance(name, str) or name not in names or name in selected:
@@ -156,7 +161,8 @@ def _junction_clogs(raw, network):
 
 
 def validate_experiment(inputs: SimulationInputs, body: dict) -> Experiment:
-    allowed = {"base_scenario", "rainfall_multiplier", "rainfall_mm", "global_clog_pct", "junction_clogs", "pumps"}
+    allowed = {"base_scenario", "rainfall_multiplier", "rainfall_mm", "global_clog_pct", "junction_clogs", "pumps",
+               "custom_network"} | FIELDS
     if not isinstance(body, dict) or body.keys() - allowed:
         raise ValueError("The simulation request contains unexpected fields.")
     default = "network" if "network" in inputs.scenarios else "baseline"
@@ -176,7 +182,9 @@ def validate_experiment(inputs: SimulationInputs, body: dict) -> Experiment:
         multiplier = _number(body.get("rainfall_multiplier", 1), "Rainfall multiplier", 0.25, 3)
         rainfall = tuple(amount * multiplier for amount in loaded.rainfall_mm)
     clog = _number(body.get("global_clog_pct", 0), "Global clog percentage", 0, 100)
-    overrides = _junction_clogs(body.get("junction_clogs", {}), loaded.network)
+    custom = (parse_network(body["custom_network"], crs=inputs.crs, grid_transform=inputs.grid_transform,
+                            shape=inputs.elevations.shape) if "custom_network" in body else None)
+    overrides = _junction_clogs(body.get("junction_clogs", {}), custom.network if custom else loaded.network)
     raw_pumps = body.get("pumps", [])
     if not isinstance(raw_pumps, list) or len(raw_pumps) > 6:
         raise ValueError("Place at most six pumps.")
@@ -200,7 +208,8 @@ def validate_experiment(inputs: SimulationInputs, body: dict) -> Experiment:
         if label and label.strip():
             pump["label"] = label.strip()
         pumps.append(pump)
-    return Experiment(scenario, multiplier, rainfall, clog, overrides, tuple(pumps))
+    return Experiment(scenario, multiplier, rainfall, clog, overrides, tuple(pumps),
+                      parse_forcing(inputs.pilot_id, body), custom)
 
 
 def clog_network(network, global_clog_pct, junction_clogs):
@@ -278,16 +287,41 @@ class SimulationRecord:
     response: dict
 
 
+def prepare_experiment(inputs, options):
+    loaded = inputs.scenarios[options.base_scenario]
+    boundary = options.boundary
+    network = options.custom_network.network if options.custom_network else loaded.network
+    if options.custom_network and options.base_scenario == "blocked":
+        network = replace(network, pipes=tuple(replace(pipe, capacity_lps=0) if pipe.target is None else pipe
+                                               for pipe in network.pipes))
+    network = boundary.throttle(clog_network(network, options.global_clog_pct, options.junction_clogs))
+    cells = ()
+    if boundary.overbank_spill_m3s:
+        cells = pilot_inflow_cells(boundary.area, inputs.elevations.shape, inputs.crs,
+                                   inputs.grid_transform, inputs.boundary_inflows)
+    inflows = merge_inflows(inputs.boundary_inflows, boundary.inflows(cells, len(options.rainfall_mm)))
+    return network, inflows, boundary.metadata(inlets=cells)
+
+
 def run_whatif_simulation(inputs: SimulationInputs, body: dict) -> SimulationRecord:
     begin = perf_counter()
     options = validate_experiment(inputs, body)
-    loaded = inputs.scenarios[options.base_scenario]
-    network = clog_network(loaded.network, options.global_clog_pct, options.junction_clogs)
+    network, inflows, boundary = prepare_experiment(inputs, options)
     pumps = tuple((pump["row"], pump["col"], pump["capacity_l_per_s"]) for pump in options.pumps)
-    steps = inputs.solve(options.rainfall_mm, network, pumps)
+    steps = inputs.solve(options.rainfall_mm, network, pumps, inflows=inflows)
+    return simulation_record(inputs, options, network, steps, boundary, begin)
+
+
+def simulation_record(inputs, options, network, steps, boundary, begin, *, reference_depths=None):
+    loaded = inputs.scenarios[options.base_scenario]
     times = sorted(loaded.frames)
     depths = {time: [depth for row in step.depth_cm for depth in row] for time, step in zip(times, steps, strict=True)}
     drivers = {time: frame_drivers(step) for time, step in zip(times, steps, strict=True)}
+    if boundary:
+        for time, step in zip(times, steps):
+            received = dict(step.upstream_cell_litres)
+            drivers[time]["upstream_inflow_litres"] = [received.get(cell, 0.0) for cell in range(inputs.elevations.size)]
+            # net_runoff_mm already includes this inflow, for legacy consumers.
     junctions = junction_telemetry(network, steps, times[0] - timedelta(minutes=STEP_MINUTES))
     high_ground = high_ground_points(inputs.elevations, inputs.roads.graph, depths.values(),
                                      crs=inputs.crs, grid_transform=inputs.grid_transform)
@@ -299,7 +333,9 @@ def run_whatif_simulation(inputs: SimulationInputs, body: dict) -> SimulationRec
         "balance_error_litres": step.balance_error_l,
     } for time, step in zip(times, steps)]
     pumped = fsum(step.pump_discharge_litres for step in steps)
-    impact = compare_impact([loaded.frames[time] for time in times], list(depths.values()), inputs.roads, pumped)
+    if reference_depths is None:
+        reference_depths = [loaded.frames[time] for time in times]
+    impact = compare_impact(reference_depths, list(depths.values()), inputs.roads, pumped)
     frames = [{
         "time": utc_stamp(time), "depth_cm": [round(value, 2) for value in depths[time]], "drivers": drivers[time],
         "rain_mm": step.drivers.rain_mm, "upstream_l": step.upstream_l, "downstream_l": step.downstream_l,
@@ -307,15 +343,26 @@ def run_whatif_simulation(inputs: SimulationInputs, body: dict) -> SimulationRec
         "pump_discharge_litres": step.pump_discharge_litres, "balance_error_litres": step.balance_error_l,
     } for time, step in zip(times, steps)]
     sim_id = uuid4().hex[:12]
+    params = asdict(replace(options, custom_network=None))
+    params.pop("boundary")
+    params.pop("custom_network")
+    if boundary:
+        params.update({name: getattr(options.boundary, name) for name in sorted(FIELDS)})
+        impact["boundary_forcing"] = boundary
     response = {
         "sim_id": sim_id, "created_at_utc": utc_stamp(datetime.now(UTC)),
-        "compute_ms": round((perf_counter() - begin) * 1000, 2), "parameters": asdict(options),
+        "compute_ms": round((perf_counter() - begin) * 1000, 2), "parameters": params,
         "impact": impact, "frames": frames, "junction_telemetry": junctions,
         "water_balance": {
             "frames": balance, "balance_error_litres": fsum(step.balance_error_l for step in steps),
             "max_abs_frame_error_litres": max(abs(step.balance_error_l) for step in steps),
         },
     }
+    if options.custom_network:
+        response["custom_network_summary"] = options.custom_network.summary()
+        response["custom_network_overlay"] = options.custom_network.overlay(network)
+    if boundary:
+        response["boundary_forcing"] = boundary
     return SimulationRecord(inputs.pilot_id, sim_id, options.base_scenario, depths, drivers, junctions,
                             high_ground, response)
 

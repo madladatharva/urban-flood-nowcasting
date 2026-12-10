@@ -49,21 +49,23 @@ def accumulation_bands(grid, cycle, valid):
     return bands
 
 
-def read_accumulation(data: bytes, cycle: datetime, valid: datetime) -> dict[str, Sample]:
-    """Sample the accumulation from this cycle's start at each pilot centre."""
+def read_accumulation(data: bytes, cycle: datetime, valid: datetime, *, centres=None) -> dict[str, Sample]:
+    """Sample the cycle's accumulation at specified longitude/latitude centres."""
+    if centres is None:
+        centres = {key: area.centre for key, area in STUDY_AREAS.items()}
     with MemoryFile(data) as memory, memory.open() as grid:
         bands = accumulation_bands(grid, cycle, valid)
 
         samples = {}
-        for area_id, area in STUDY_AREAS.items():
-            row, column = grid.index(*area.centre)
+        for area_id, centre in centres.items():
+            row, column = grid.index(*centre)
             if not (0 <= row < grid.height and 0 <= column < grid.width):
-                raise ValueError(f"The GFS subset does not cover {area.name}.")
+                raise ValueError(f"The GFS subset does not cover {area_id}.")
             values = grid.read(bands, window=Window(column, row, 1, 1), masked=True).ravel()
             if values.count() != len(bands) or any(not isfinite(value) or value < 0 for value in values):
-                raise ValueError(f"GFS precipitation is missing or invalid at {area.name}.")
+                raise ValueError(f"GFS precipitation is missing or invalid at {area_id}.")
             if any(value != values[0] for value in values):
-                raise ValueError(f"Duplicate GFS accumulations disagree at {area.name}.")
+                raise ValueError(f"Duplicate GFS accumulations disagree at {area_id}.")
             longitude, latitude = grid.xy(row, column)
             samples[area_id] = (longitude, latitude, float(values[0]))
         return samples

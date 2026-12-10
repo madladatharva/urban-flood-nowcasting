@@ -29,12 +29,12 @@ def expect_fields(body: dict, allowed: set[str]) -> None:
         raise ValueError("The JSON object contains unexpected fields.")
 
 
-def read_post_body(stream, lengths, *, transfer_encoding=None) -> dict:
+def read_post_body(stream, lengths, *, transfer_encoding=None, max_bytes=MAX_POST_BYTES) -> dict:
     if transfer_encoding or len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]+", lengths[0])):
         raise RequestError(HTTPStatus.BAD_REQUEST, "Send one valid Content-Length header.")
     length_text = (lengths[0].lstrip("0") or "0") if lengths else "0"
-    if len(length_text) > 5 or int(length_text) > MAX_POST_BYTES:
-        raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "The JSON body must be 16 KB or smaller.")
+    if len(length_text) > len(str(max_bytes)) or int(length_text) > max_bytes:
+        raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"The JSON body must be {max_bytes // 1024} KiB or smaller.")
     length = int(length_text)
     if length == 0:
         return {}

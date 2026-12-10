@@ -9,17 +9,19 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from city_nowcast import CityRun
-from real_terrain import DEFAULT_STUDY_AREA
+from monsoon_benchmark import PACK_ID, SOURCE, frame_times
+from real_terrain import DEFAULT_STUDY_AREA, STUDY_AREAS
 from replay_map import read_drainage_comparisons
 from reports_db import ReportsDB
 from route_server import RouteReplay, handle_get, handle_post, load_forecast_site, pilot_data_status, serve_post, serve_response
-from routing import Edge, RoadGraph
+from routing import Edge, RoadGraph, utc_stamp
 from run_manager import JULY_BENCHMARK, RunManager
 from shelters import Facility
 from tests.test_run_manager import await_result, replay_for
 from tests.test_city_routing import city_fixture
 from tests.test_micro_zoom import city_with_dem
 from tests.test_whatif import TIMES, small_inputs
+from tests.test_pump_optimizer import separated_puddles
 
 
 class RouteAPITests(unittest.TestCase):
@@ -39,6 +41,55 @@ class RouteAPITests(unittest.TestCase):
     def request(self, **overrides):
         params = {"start": 1, "end": 2, "time": "2024-07-08T05:00:00+05:30", **overrides}
         return handle_get(self.replay, "/api/v1/routes?" + urlencode(params))
+
+    def test_optimizer_simulation_is_used_on_routes_and_advertises_metrics(self):
+        inputs = separated_puddles()
+        pilot = RouteReplay(inputs.roads.graph, {1: (72.88, 19.06), 2: (72.89, 19.06)},
+                            {key: value.frames for key, value in inputs.scenarios.items()},
+                            pilot_id="kurla", shape=inputs.elevations.shape, simulation_inputs=inputs)
+        path = "/pilots/kurla/api/v1"
+        status, opt = serve_post({"/pilots/kurla": pilot}, path + "/optimize-pumps",
+                                 {"pump_count": 2, "capacity_l_per_s": 300, "objective": "roads"})
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(len(opt["recommended_pumps"]), 2)
+        query = {"time": opt["frames"][-1]["time"], "start": 1, "end": 2, "vehicle": "pedestrian"}
+        before_status, before = handle_get(pilot, path + "/routes?" + urlencode(query), api_prefix=path)
+        after_status, after = handle_get(pilot, path + "/routes?" + urlencode({**query, "sim_id": opt["sim_id"]}),
+                                          api_prefix=path)
+        self.assertEqual((before_status, after_status), (HTTPStatus.OK, HTTPStatus.OK))
+        self.assertEqual(after["sim_id"], opt["sim_id"])
+        self.assertLess(after["shortest"]["max_depth_cm"], before["shortest"]["max_depth_cm"])
+        self.assertEqual(serve_post({"/pilots/kurla": pilot}, path + "/optimize-pumps",
+                                    {"pump_count": 9})[0], HTTPStatus.BAD_REQUEST)
+
+    def test_tide_scenario_is_carried_into_dispatch_and_advisory(self):
+        inputs = small_inputs()
+        pilot = RouteReplay(inputs.roads.graph, {1: (72.88, 19.06), 2: (72.89, 19.06)},
+                            {key: value.frames for key, value in inputs.scenarios.items()},
+                            pilot_id="kurla", shape=inputs.elevations.shape, simulation_inputs=inputs)
+        status, run = handle_post(pilot, "/api/v1/simulate", {"tide_level_m": 4.8})
+        self.assertEqual(status, HTTPStatus.OK)
+        query = urlencode({"time": run["frames"][-1]["time"], "sim_id": run["sim_id"]})
+        status, advisory = handle_get(pilot, "/api/v1/advisory?" + query)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertTrue(advisory["boundary_forcing"]["tidal_lock"])
+        status, brief = handle_get(pilot, "/api/v1/dispatch?" + query + "&format=text")
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertIn("High-Tide Outfall Lock active: 4.8 m", brief)
+
+    def test_micro_zoom_endpoint_places_pumps_within_the_zoom(self):
+        with TemporaryDirectory() as folder:
+            city = city_with_dem("baner", Path(folder))
+            status, run = serve_post({}, "/cities/pune/api/v1/micro-zoom",
+                                     {"locality_id": "baner", "auto_optimize_pumps": 1,
+                                      "rainfall_multiplier": 3}, cities={"pune": city})
+            self.assertEqual(status, HTTPStatus.OK)
+            self.assertEqual(len(run["recommended_pumps"]), 1)
+            self.assertGreater(run["impact"]["total_pumped_litres"], 0)
+            self.assertLess(run["impact"]["water_balance_error_litres"], 1e-6)
+            status, _ = serve_post({}, "/cities/pune/api/v1/micro-zoom",
+                                   {"locality_id": "baner", "auto_optimize_pumps": 0}, cities={"pune": city})
+            self.assertEqual(status, HTTPStatus.BAD_REQUEST)
 
     def test_offset_time_and_route_geometry(self):
         status, body = self.request()
@@ -112,6 +163,25 @@ class RouteAPITests(unittest.TestCase):
             with patch("route_server.render_route_viewer", return_value=b"example"):
                 with self.assertRaisesRegex(ValueError, "same forecast times"):
                     load_forecast_site(Path("outputs/forecast"))
+
+    def test_forecast_site_accepts_only_the_declared_multi_date_imerg_windows(self):
+        with TemporaryDirectory() as directory:
+            pack = Path(directory)
+            times = {pilot: frame_times(pilot) for pilot in STUDY_AREAS}
+            (pack / "pack.json").write_text(json.dumps({"id": PACK_ID, "source": SOURCE, "valid_times_utc": {
+                pilot: [utc_stamp(t) for t in frames] for pilot, frames in times.items()}}), encoding="utf-8")
+            for pilot in STUDY_AREAS:
+                for suffix in ("network", "blocked"):
+                    (pack / f"{pilot}_{suffix}.tif").touch()
+            fixtures = [replace(self.replay, pilot_id=pilot, rainfall_source=SOURCE,
+                                scenarios={"baseline": dict.fromkeys(frames, [0])}) for pilot, frames in times.items()]
+            with patch("route_server.load_route_replay", side_effect=fixtures),                     patch("route_server.render_route_viewer", return_value=b"page"):
+                replays, _ = load_forecast_site(pack)
+            self.assertEqual(tuple(replays["/pilots/kurla"].scenarios["baseline"]), times["kurla"])
+            fixtures[0] = replace(fixtures[0], scenarios=fixtures[1].scenarios)
+            with patch("route_server.load_route_replay", side_effect=fixtures):
+                with self.assertRaisesRegex(ValueError, "does not match the IMERG benchmark"):
+                    load_forecast_site(pack)
 
     def test_forecast_home_opens_mumbai_and_keeps_route_requests_scoped(self):
         forecast = replace(self.replay, forecast_issued_at_utc="2024-07-07T22:00:00Z")
@@ -446,6 +516,48 @@ class MunicipalAPITests(unittest.TestCase):
 
     def get(self, endpoint, **query):
         return handle_get(self.replay, "/api/v1/" + endpoint + "?" + urlencode({**self.frame, **query}))
+
+    def test_pipe_template_upload_changes_depth_and_preserves_mass(self):
+        base = "/pilots/kurla/api/v1"
+        replays = {"/pilots/kurla": self.replay}
+        for format, content_type in (("json", "application/json"), ("geojson", "application/geo+json")):
+            with self.subTest(format=format):
+                status, body, mimetype = serve_response(replays, {}, base + "/network-template?format=" + format)
+                self.assertEqual((status, mimetype), (HTTPStatus.OK, content_type))
+                self.assertEqual(body.filename, f"kurla_pipe_template.{format}")
+                document = json.loads(body)
+                if format == "geojson":
+                    document["features"][0]["properties"]["inlet_l_per_s"] = 0
+                else:
+                    document["junctions"][0]["inlet_lps"] = 0
+                status, output = serve_post(replays, base + "/simulate", {"custom_network": document})
+                self.assertEqual(status, HTTPStatus.OK)
+                summary = output["custom_network_summary"]
+                self.assertEqual((summary["junction_count"], summary["pipe_count"], summary["source_format"]), (2, 2, format))
+                self.assertEqual(summary["total_inlet_capacity_l_per_s"], 0)
+                self.assertGreater(output["impact"]["peak_depth_delta_cm"], 0)
+                self.assertLess(output["water_balance"]["max_abs_frame_error_litres"], 1e-6)
+                status, cached, _ = serve_response(replays, {}, base + "/simulate?sim_id=" + output["sim_id"])
+                self.assertEqual(status, HTTPStatus.OK)
+                self.assertEqual(json.loads(cached)["custom_network_overlay"]["inlets"][0]["inlet_lps"], 0)
+                _, route = self.get("routes", start=1, end=2, vehicle="pedestrian", sim_id=output["sim_id"])
+                self.assertEqual(route["sim_id"], output["sim_id"])
+                _, triage = self.get("triage", sim_id=output["sim_id"])
+                self.assertEqual(triage["sim_id"], output["sim_id"])
+
+    def test_bad_pipe_uploads_and_bad_formats_return_400(self):
+        status, body = handle_get(self.replay, "/api/v1/network-template?format=geojson")
+        self.assertEqual(status, HTTPStatus.OK)
+        document = json.loads(json.dumps(body.document))
+        document["features"][0]["geometry"]["coordinates"] = [0, 0]
+        status, body = handle_post(self.replay, "/api/v1/simulate", {"custom_network": document})
+        self.assertEqual(status, HTTPStatus.BAD_REQUEST)
+        self.assertIn("outside the study area", body["message"])
+        for document in ("broken json", {"type": "FeatureCollection", "features": [None]}, {"padding": "x" * (256 * 1024)}):
+            self.assertEqual(handle_post(self.replay, "/api/v1/simulate", {"custom_network": document})[0],
+                             HTTPStatus.BAD_REQUEST)
+        for query in ("format=shp", "format=geojson&format=json"):
+            self.assertEqual(handle_get(self.replay, "/api/v1/network-template?" + query)[0], HTTPStatus.BAD_REQUEST)
 
     def test_virtual_pump_reopens_route_and_updates_refuge_shelter_and_cell(self):
         _, before = self.get("routes", start=1, end=2, vehicle="pedestrian")

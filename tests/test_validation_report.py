@@ -41,6 +41,17 @@ class ValidationReportTests(unittest.TestCase):
             f"{self.start + timedelta(minutes=i * 30):%Y-%m-%dT%H:%M:%SZ},{latitude},{longitude},6\n"
             for i in range(6)), encoding="utf-8")
 
+    def test_audit_distinguishes_active_ensemble_from_a_later_attempt(self):
+        active = {"status": "complete"}
+        latest = {"status": "partial"}
+        audit = validation_payload([], run={"ensemble_summary": active}, latest_ensemble=latest)
+        self.assertTrue(audit["ensemble_for_active_run"])
+        self.assertEqual(audit["ensemble_summary"], active)
+        self.assertEqual(audit["latest_live_ensemble"], latest)
+        archive = validation_payload([], run={"kind": "archive"}, latest_ensemble=latest)
+        self.assertFalse(archive["ensemble_for_active_run"])
+        self.assertEqual(archive["ensemble_summary"], latest)
+
     def layer(self, name, peak_cm, last_residual):
         path = self.root / f"{name}.tif"
         with rasterio.open(path, "w", driver="GTiff", crs=STUDY_CRS,
@@ -75,7 +86,7 @@ class ValidationReportTests(unittest.TestCase):
         self.assertEqual((evidence["observations_matched"], evidence["context_only"], evidence["measured_depth_matched"]),
                          (1, 1, 0))
         self.assertIsNone(evidence["mean_absolute_depth_error_cm"])
-        self.assertEqual(len(report["provenance"]), 7)
+        self.assertIn("Open-Meteo", {row["layer"] for row in report["provenance"]})
 
     def test_single_pilot_endpoint_keeps_untimed_or_unmatched_reports_out_of_accuracy(self):
         audit = build_pilot_audit("pune", self.pilot.name, {"baseline": self.baseline},

@@ -41,7 +41,7 @@ function connectRunControls(data, reload) {
     spinner.hidden = !fetching;
     const error = job.state === "error";
     showStatus(job.state === "idle" ? "" : job.message, error);
-    if (error && previousFetch === "fetching") uiToast(job.message, "warning");
+    if ((error || job.state === "partial") && previousFetch === "fetching") uiToast(job.message, "warning");
     if (job.state === "ready" && job.finished_at_utc && job.finished_at_utc !== lastNotification) {
       lastNotification = job.finished_at_utc;
       let seen = false;
@@ -75,8 +75,8 @@ function connectRunControls(data, reload) {
     if (!dry.hidden) {
       dry.textContent = (expired ? "This saved NOAA GFS run forecast dry conditions (0.0 mm) for this three-hour window."
                                 : "Live NOAA GFS currently forecasts dry conditions (0.0 mm) for this three-hour window.")
-        + (data.city_id ? " Switch to the July 2024 Flood Benchmark for a wet case."
-                        : " Switch to the July 2024 Flood Benchmark or choose test rainfall in Municipal Command.")
+        + (data.city_id ? " Switch to the Monsoon Deluge replay for a wet case."
+                        : " Switch to the Monsoon Deluge replay or choose test rainfall in Municipal Command.")
         + " A multiplier leaves zero rainfall at zero.";
     }
     updateFetch(result.live_fetch);
@@ -196,14 +196,36 @@ function connectRunControls(data, reload) {
       methods);
     const rainStatus = {not_applicable_live:"No matching offline reference for this live window",
       no_matching_reference:"Matching local IMERG file unavailable", reference_incomplete:"Local reference is incomplete or invalid",
-      not_gfs_input:"The input for this run is outside the GFS comparison"};
+      imerg_replay:"IMERG replay input", not_gfs_input:"The input for this run is outside the GFS comparison"};
     section("GFS vs. IMERG rainfall",
       table(["Pilot", "GFS (mm)", "IMERG (mm)", "Bias (mm)", "Interval MAE (mm)", "Reference"],
         entries.map(({study_area, rainfall:r}) => [study_area,
-          r.status === "not_gfs_input" ? "—" : decimal(r.forecast_total_mm), decimal(r.imerg_total_mm),
+          ["not_gfs_input", "imerg_replay"].includes(r.status) ? "—" : decimal(r.forecast_total_mm), decimal(r.imerg_total_mm),
           decimal(r.total_difference_mm), decimal(r.mean_absolute_interval_error_mm),
           r.reference_file ?? rainStatus[r.status]])),
       element("p", "Bias is GFS minus IMERG. MAE averages six half-hour absolute differences. IMERG is a satellite estimate of rainfall.", "note"));
+    function ensembleSection(title, summary, active) {
+      const window = dateTime.format(new Date(summary.window_start_utc)) + " → " +
+        dateTime.format(new Date(summary.window_end_utc)) + " IST";
+      const coverage = {complete:"Both forecasts available", partial:"Partial forecast coverage",
+        unavailable:"Forecasts unavailable"}[summary.status];
+      section(title, element("p", coverage + " · " + window +
+        (active ? " · Active forecast" : " · Latest live refresh"), "note"),
+        table(["Location", "NOAA GFS (mm)", "Open-Meteo (mm)", "Spread (mm)", "Mean (mm)", "Max (mm)", "Agreement"],
+          Object.values(summary.locations).map(row => [row.label, decimal(row.gfs_total_mm),
+            decimal(row.open_meteo_total_mm), decimal(row.spread_mm), decimal(row.ensemble_mean_mm),
+            decimal(row.ensemble_max_mm), row.agreement ?? (row.model_count === 1 ? "One forecast" : "—")])),
+        element("p", summary.method, "note"));
+    }
+    if (audit.ensemble_summary) {
+      ensembleSection("Live Ensemble Summary", audit.ensemble_summary, audit.ensemble_for_active_run);
+      if (audit.ensemble_for_active_run && audit.latest_live_ensemble &&
+          JSON.stringify(audit.latest_live_ensemble) !== JSON.stringify(audit.ensemble_summary)) {
+        ensembleSection("Latest Live Refresh", audit.latest_live_ensemble, false);
+      }
+    } else {
+      section("Live Ensemble Summary", element("p", "Refresh the live forecast to compare NOAA GFS and Open-Meteo.", "note"));
+    }
     section("Field and citizen validation",
       table(["Pilot", "Public evidence", "Matched", "Context only", "Measured depth matches"],
         entries.map(({study_area, field_evidence:e}) => [study_area, e.observations_checked ?? "Unavailable",

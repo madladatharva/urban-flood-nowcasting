@@ -31,6 +31,7 @@ class TriageInputs:
     junctions: list[dict] = field(default_factory=list)
     sim_id: str | None = None
     rainfall_source: str | None = None
+    boundary_forcing: dict | None = None
 
 
 def nearby_cells(cell, shape, distance_cells):
@@ -233,6 +234,7 @@ def build_triage(context: TriageInputs) -> dict:
     return {
         "pilot_id": context.pilot_id, "study_area": context.study_area, "scenario": context.scenario,
         "sim_id": context.sim_id, "valid_time_utc": utc_stamp(context.time), "alert_level": level,
+        **({"boundary_forcing": context.boundary_forcing} if context.boundary_forcing else {}),
         "alert_reason": "Verified road closure within 100 m of a mapped medical access node." if critical_closure
         else "Peak effective depth over the remaining forecast frames.",
         "hotspots": hotspots,
@@ -277,6 +279,8 @@ def format_dispatch(triage, *, as_text=False):
         "verified_incidents": triage["verified_incidents"],
         "provenance_and_caveats": triage["provenance_and_caveats"],
     }
+    if boundary := triage.get("boundary_forcing"):
+        response["boundary_forcing"] = boundary
     if not as_text:
         return response
 
@@ -293,6 +297,8 @@ def format_dispatch(triage, *, as_text=False):
         f"Facilities at risk {metrics['facilities_at_risk']}. Verified incidents {metrics['verified_incidents']}.",
         "", "Roads to review",
     ]
+    if boundary:
+        lines.insert(2, boundary["label"] + " (parameterized planning scenario).")
     for street in response["roads_to_barricade"]:
         groups = {}
         for item in street["vehicle_windows"]:

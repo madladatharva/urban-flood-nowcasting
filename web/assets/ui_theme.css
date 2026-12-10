@@ -334,6 +334,7 @@ input[type=checkbox], input[type=radio] { accent-color:var(--accent); }
 @media (max-width:760px) {
   :root { --toolbar-height:123px; }
   .flood-toolbar .masthead { position:sticky; top:0; height:auto; }
+  .spatial.flood-toolbar .masthead { position:relative; top:auto; }
   .flood-toolbar .masthead-inner { padding:4px 8px; display:grid; grid-template-columns:minmax(0,1fr) auto; align-content:center; gap:2px 7px; }
   .flood-toolbar .brand { grid-column:1/-1; }
   .flood-toolbar nav { order:0; grid-column:1/-1; justify-content:flex-start; min-width:0; }
@@ -349,7 +350,7 @@ input[type=checkbox], input[type=radio] { accent-color:var(--accent); }
   }
   .spatial-stage { height:48dvh; min-height:315px; }
   .spatial-sidebar { grid-area:2 / 1; overflow:visible; min-height:0; border-left:0; }
-  .ui-tabs { top:var(--toolbar-height); }
+  .ui-tabs { top:0; }
   .spatial :is(.city-map-title,.run-header) { top:7px; left:7px; padding:6px 8px; max-width:calc(100% - 60px); }
   .spatial :is(#city-window,#event-date,#native-scenario) { font-size:8px; }
   .spatial :is(.city-map-title,.run-header) > div:first-child { gap:4px; }
@@ -398,3 +399,17 @@ input[type=checkbox], input[type=radio] { accent-color:var(--accent); }
   .city-page:not(.spatial) .overview-hero { padding-top:9px; }
   .overview-hero h1 { max-width:16ch; }
 }
+
+.whatif-range > .ui-presets, .whatif-range > .note { grid-column:1/-1; }
+.whatif-range > .risk-badge { grid-column:1/-1; justify-self:start; }
+.whatif-optimizer { margin-top:.65rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.pipe-import { display:grid; gap:.6rem; min-inline-size:0; margin-block:.85rem; padding-block-start:.8rem; border-top:1px solid var(--border); }
+.pipe-import h3, .pipe-import p { margin:0; }
+.pipe-templates { display:flex; flex-wrap:wrap; gap:.4rem; }
+.pipe-templates a { max-inline-size:100%; white-space:normal; text-align:center; overflow-wrap:anywhere; }
+.pipe-drop { display:grid; justify-items:start; gap:.4rem; min-inline-size:0; padding:.65rem; border:1px dashed var(--border); border-radius:.5rem; }
+.pipe-drop[data-drag] { border-color:var(--accent); background:var(--accent-pale); }
+.pipe-drop button { max-inline-size:100%; white-space:normal; text-align:start; }
+.pipe-summary, .pipe-error { border-radius:.4rem; padding:.45rem .6rem; background:var(--accent-pale); overflow-wrap:anywhere; }
+.pipe-error { border-inline-start:.2rem solid #b62c37; }
+#whatif-recommendations:not(:empty), #micro-pump-results:not(:empty) { padding-inline-start:1.5rem; }

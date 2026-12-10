@@ -1,7 +1,7 @@
 """Build an on-demand 30 m surface replay from local city data."""
 
 from dataclasses import asdict, replace
-from math import floor, hypot
+from math import floor, fsum, hypot
 from time import perf_counter
 from uuid import uuid4
 
@@ -11,9 +11,11 @@ from rasterio.warp import transform
 
 from city_areas import CITY_CRS, WGS84, load_city_terrain
 from grid_numpy import simulate_surface
+from pump_optimizer import ALGORITHM, greedy_pumps, located_pumps, optimizer_options, search_impact
 from report_api import expect_fields
 from reports_db import number
 from routing import utc_stamp
+from roads import split_across_cells
 
 CELL_SIZE = 30
 CELLS = 30
@@ -100,7 +102,7 @@ def _bounds(grid):
 
 
 def micro_zoom(city, body):
-    expect_fields(body, {"lat", "lon", "locality_id", "sim_id", "rainfall_multiplier", "pumps"})
+    expect_fields(body, {"lat", "lon", "locality_id", "sim_id", "rainfall_multiplier", "pumps", "auto_optimize_pumps"})
     locality_id = body.get("locality_id")
     if "locality_id" in body:
         if not isinstance(locality_id, str) or not locality_id or {"lat", "lon"} & body.keys():
@@ -140,6 +142,12 @@ def micro_zoom(city, body):
         rate = number(pump.get("capacity_l_per_s"), "Pump capacity in L/s", low=0.01, high=5000)
         pumps.append((pump["row"], pump["col"], rate))
 
+    count = None
+    if "auto_optimize_pumps" in body:
+        if pumps:
+            raise ValueError("Choose automatic placement or manually placed pumps.")
+        count, capacity, objective = optimizer_options(body["auto_optimize_pumps"], 300, "balanced")
+
     x, y = city.terrain.affine @ point
     affine = from_origin(x - HALF_WIDTH, y + HALF_WIDTH, CELL_SIZE, CELL_SIZE)
     terrain = load_city_terrain(replace(area, cell_size_m=CELL_SIZE), city.data_dir,
@@ -153,13 +161,41 @@ def micro_zoom(city, body):
     rain = sim.rainfall[:, macro_row, macro_col] * multiplier
     surface = city.metadata.get("surface_parameters", {})
     start = perf_counter()
-    run = simulate_surface(
-        terrain.elevation, rain, cell_size_m=CELL_SIZE, substep_seconds=60,
-        active_mask=terrain.valid, sea_mask=terrain.sea, pumps=pumps,
-        impervious_fraction=np.full(land.shape, surface.get("impervious_fraction", .75)),
-        infiltration_rate_mm_per_hr=np.full(land.shape, surface.get("infiltration_mm_per_hr", 8.0)),
-        manning_n=np.full(land.shape, surface.get("manning_n", .035)),
-    )
+    def solve(placements):
+        return simulate_surface(
+            terrain.elevation, rain, cell_size_m=CELL_SIZE, substep_seconds=60,
+            active_mask=terrain.valid, sea_mask=terrain.sea, pumps=placements,
+            impervious_fraction=np.full(land.shape, surface.get("impervious_fraction", .75)),
+            infiltration_rate_mm_per_hr=np.full(land.shape, surface.get("infiltration_mm_per_hr", 8.0)),
+            manning_n=np.full(land.shape, surface.get("manning_n", .035)),
+        )
+    clipped, facilities = _roads_and_facilities(city, affine)
+    optimal = {}
+    if count is None:
+        run = solve(pumps)
+    else:
+        lengths = np.zeros(land.shape)
+        streets = {}
+        for road in clipped:
+            if road["unassessed_level"]:
+                continue
+            for line in road["polylines"]:
+                for first, last in zip(line, line[1:]):
+                    for piece in split_across_cells(first, last, rows=CELLS, columns=CELLS):
+                        row, col = divmod(piece.cell, CELLS)
+                        lengths[row, col] += hypot(piece.end[0] - piece.start[0], piece.end[1] - piece.start[1]) * CELL_SIZE
+                        streets.setdefault((row, col), road["name"])
+        targets = [(floor(site["grid_point"][1]), floor(site["grid_point"][0]))
+                   for site in facilities if site["category"] in {"hospital", "clinic", "shelter"}]
+        search = greedy_pumps(solve, lambda trial: trial.depth_cm, lengths, targets, count, capacity, objective)
+        run = search.result
+        optimal = {
+            "algorithm": ALGORITHM, "evaluations_run": search.evaluations, "requested_pump_count": count,
+            "recommended_pumps": located_pumps(search, CITY_CRS, affine, lambda r, c: streets.get((r, c))),
+            "impact": search_impact(search, lengths,
+                                    pumped=fsum(item.pump_discharge_litres for item in run.balances),
+                                    error=max(abs(item.balance_error_litres) for item in run.balances)),
+        }
     elapsed = (perf_counter() - start) * 1000
     frames = []
     for time, amount, depth, balance in zip(city.times, rain, run.depth_cm, run.balances):
@@ -180,8 +216,8 @@ def micro_zoom(city, body):
     for index, frame in enumerate(frames):
         frame["macro_cell_depth_cm"] = round(float(sim.run.depth_cm[index, macro_row, macro_col]), 2) if macro_is_land else None
     peak = float(run.depth_cm[-1, land].max())
-    clipped, facilities = _roads_and_facilities(city, affine)
     return {
+        **optimal,
         "zoom_id": uuid4().hex, "city_id": area.key, "label": label, "sim_id": sim_id,
         "center_lat": lat, "center_lon": lon, "wgs84_bounds": _bounds(affine), "cell_size_m": CELL_SIZE,
         "rows": CELLS, "cols": CELLS, "crs": CITY_CRS, "transform": list(affine)[:6],

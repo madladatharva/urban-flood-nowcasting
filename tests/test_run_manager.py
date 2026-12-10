@@ -1,6 +1,7 @@
 """Exercise run publication, discovery and the one-command launcher."""
 
 from dataclasses import replace
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,9 @@ from demo import clear_demo_reports, demo_parser, resolve_archive
 from reports_db import ReportsDB
 from route_server import RouteReplay
 from routing import RoadGraph
+from monsoon_benchmark import PACK_ID, PACK_LABEL, SOURCE, frame_times
+from open_meteo import LOCATIONS
+from routing import utc_stamp
 from run_manager import JULY_BENCHMARK, RunManager
 
 
@@ -49,6 +53,62 @@ class RunManagerTests(unittest.TestCase):
     def loader(self, path):
         replay = replace(self.inputs[path])
         return {"/pilots/kurla": replay}, {"/": path.name.encode()}
+
+    def test_historical_pack_registers_with_each_pilot_window(self):
+        pack = self.root / "imerg"
+        pack.mkdir()
+        frames = {pilot: frame_times(pilot) for pilot in ("kurla", "pune", "pcmc")}
+        (pack / "pack.json").write_text(json.dumps({"id": PACK_ID, "source": SOURCE, "valid_times_utc": {
+            pilot: [utc_stamp(t) for t in times] for pilot, times in frames.items()}}), encoding="utf-8")
+        replays = {f"/pilots/{pilot}": replace(replay_for(), pilot_id=pilot, forecast_issued_at_utc=None,
+                                             rainfall_source=SOURCE, scenarios={"baseline": dict.fromkeys(times, [0])})
+                   for pilot, times in frames.items()}
+
+        def loader(path):
+            return (replays, {"/": b"IMERG"}) if path == pack else self.loader(path)
+
+        manager = RunManager(self.archive, loader, self.store, benchmark_path=pack, live_root=self.root / "live")
+        self.addCleanup(manager.close)
+        state = manager.activate(PACK_ID)
+        run = next(run for run in state["runs"] if run["id"] == PACK_ID)
+        self.assertEqual(run["label"], PACK_LABEL)
+        self.assertEqual(run["window_mode"], "per_pilot")
+        self.assertNotEqual(run["pilots"]["kurla"]["window_start_utc"], run["pilots"]["pune"]["window_start_utc"])
+        self.assertEqual(run["pilots"]["pune"]["window_start_utc"], run["pilots"]["pcmc"]["window_start_utc"])
+        self.assertEqual(manager.activate("archive")["active_run_id"], "archive")
+
+    def test_open_meteo_only_keeps_previous_depths_and_records_partial_status(self):
+        def noaa(root, force, stop):
+            raise TimeoutError("NOAA offline")
+
+        manager = RunManager(self.archive, self.loader, self.store, live_root=self.root / "live", live_fetcher=noaa,
+                             weather_fetcher=lambda points, start: dict.fromkeys(LOCATIONS, (1,) * 6))
+        self.addCleanup(manager.close)
+        initial = manager.snapshot()
+        manager.start_live_fetch()
+        state = await_result(manager)
+        self.assertEqual(state["live_fetch"]["state"], "partial")
+        self.assertEqual(state["ensemble_summary"]["providers"], {"noaa_gfs": "unavailable", "open_meteo": "available"})
+        self.assertIs(manager.snapshot(), initial)
+
+    def test_noaa_only_activates_and_persists_partial_comparison(self):
+        self.inputs[self.candidate].pilot_audit = {"rainfall": {"forecast_total_mm": 4}}
+
+        def meteo(points, start):
+            raise TimeoutError("Open-Meteo offline")
+
+        manager = RunManager(self.archive, self.loader, self.store, live_root=self.root / "live",
+                             live_fetcher=lambda *args: self.candidate, weather_fetcher=meteo)
+        self.addCleanup(manager.close)
+        manager.start_live_fetch()
+        state = await_result(manager)
+        self.assertEqual(state["active_run_id"], "live")
+        self.assertEqual(state["live_fetch"]["state"], "ready")
+        saved = json.loads((self.candidate / "ensemble.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved, state["ensemble_summary"])
+        self.assertEqual(saved["status"], "partial")
+        self.assertEqual(saved["locations"]["pilot:kurla"]["gfs_total_mm"], 4)
+        self.assertIsNone(saved["locations"]["pilot:kurla"]["agreement"])
 
     def test_background_job_deduplicates_and_replaces_the_entire_snapshot(self):
         entered, release = Event(), Event()

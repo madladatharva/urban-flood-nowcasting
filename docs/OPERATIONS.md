@@ -13,6 +13,7 @@ Start with the [project README](../README.md) for installation and the synthetic
 - [Use the local routing API](#use-the-local-routing-api)
 - [Check the forecast rainfall against satellite estimates](#check-the-forecast-rainfall-against-satellite-estimates)
 - [Check a replay against flood observations](#check-a-replay-against-flood-observations)
+- [Compound-flood and pump planning scenarios](#compound-flood-and-pump-planning-scenarios)
 
 A project based on SIH26085 that aims to estimate where urban streets will flood over the next 0–3 hours. It combines rainfall forecasts, terrain elevation, and storm-drain capacity to estimate how water moves and where it collects.
 
@@ -442,3 +443,27 @@ Pass `--observations` to the map exporter to display how many records matched th
 For a usable record, supply a surface observation's latitude, longitude, timestamp with UTC offset, and source. Use `wet` or `dry` for an observed condition, `depth` with a measured depth in centimetres, or `context` for supporting reports. The checker samples the containing cell in the nearest replay frame within 15 minutes and skips exact time ties. A 0.1 cm model threshold is used for wet/dry checks and can be changed with `--wet-threshold-cm`. The counts describe the supplied points, and depth error is reported only for measured depths.
 
 Keep raw data under `data/` and generated results under `outputs/`. Both directories are ignored by Git.
+
+## Compound-flood and pump planning scenarios
+
+In **Municipal Command → What-If Lab**, set a tide for Mumbai or Kurla, or a dam release for Pune or PCMC. These controls run parameterized planning scenarios. The presets, including the 55,000 cusecs July stress case, are model inputs. Mumbai’s Mithi reaches the sea at Mahim Creek. Public records describe how high tide and upstream releases have compounded flooding in the region. [MMRDA Mithi overview](https://mmrda.maharashtra.gov.in/en/divisions/town-country-planning/mithi-river-development-and-protection-authority/overview) · [IMD 2024 monsoon report, Pune case](https://mausamaudit.imd.gov.in/imd_latest/monsoonreport2024.pdf#page=119) · [Maharashtra Pavana telemetry archive](https://nwdp.nwic.gov.in/en/dataset/river-water-level-telemetry-hourly-maharashtra-surface-water-department/resource/e684c4b6-0714-4579-9d42-10991f23501b)
+
+- **Tidal scenarios.** Kurla’s gravity pipe outfalls run at full capacity up to 3.8 m. Above 3.8 m their efficiency drops linearly toward 20%, with a complete lock at 4.5 m. At that lock threshold, Mumbai’s city solver also closes the orthogonal faces between sea and adjacent land at or below the input elevation. This scenario approximates tide and DEM heights on a common vertical reference. The city solver handles coastal surface discharge and the lab models pipe outlet capacity.
+- **Dam scenarios.** The model converts cubic feet per second to cubic metres per second using a factor of 0.0283168. It sends **0.1%** of the release above the assumed channel threshold into the fixed 30 m study and **1%** into the whole-city grid. The thresholds are 15,000 cusecs for Pune and 10,000 for PCMC. Pilots use archived inlet cells when available or snap the illustrative inlet location to an edge. City runs choose low cells near the schematic river corridor. The applied water is constant over the six intervals, with no calibrated floodplain rating, travel time or river stage. The cell drivers and domain water balance report the injected water.
+- **Pump search.** The optimizer tries up to 10 cells reaching 10 cm, at least 60 m apart, and reruns the same hydraulic solver for each marginal placement. The road objective uses modeled road metres reaching 15 cm at any time in the window. The balanced objective combines remaining flagged roads, excess depth above 15 cm and additional weight near facilities. It evaluates a shortlist and may return fewer pumps than requested if no remaining candidate improves the objective.
+
+| Method and path | Inputs and result |
+| --- | --- |
+| `POST /pilots/{pilot}/api/v1/simulate` and `POST /cities/{city}/api/v1/simulate` | Existing rainfall and pump options plus `tide_level_m` or `dam_discharge_cusecs` where applicable. The selected planning condition also appears in the associated advisory and brief. |
+| `POST /pilots/{pilot}/api/v1/optimize-pumps` | Accepts `pump_count`, `capacity_l_per_s`, `objective` (`balanced`, `roads`, or `peak_depth`) and the existing simulation forcing settings. Returns the six frames, recommended cells, before/after impact and a pilot `sim_id` accepted by the existing map and routing APIs. |
+| `POST /cities/{city}/api/v1/micro-zoom` | Add `auto_optimize_pumps` from 1 to 4 to test 300 L/s pumps in the selected 900 m tile. The zoom retains its existing local rainfall and terrain model and reports the recommended cells and comparison. |
+
+For example, use the July benchmark with a tidal lock and two pumps in Kurla:
+
+```sh
+curl -fsS http://127.0.0.1:8001/pilots/kurla/api/v1/optimize-pumps \
+  -H 'Content-Type: application/json' \
+  -d '{"base_scenario":"network","tide_level_m":4.8,"pump_count":2,"capacity_l_per_s":300}'
+```
+
+Run the archived comparison with `.venv/bin/python -m tests.benchmark_sprint11` when the July pilot and city caches are present.

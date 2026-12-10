@@ -89,6 +89,7 @@
           <label for="rain-multiplier">Rainfall multiplier <output id="rain-value" for="rain-multiplier">1×</output></label>
           <input id="rain-multiplier" type="range" min="0.25" max="3" step="0.25" value="1">
           <p class="note">The whole-city solver models surface runoff. Pipe clogging is available in the fixed Street Lab.</p>
+          <div id="city-boundary-forcing" class="whatif-range" hidden></div>
           <div class="city-inline-actions"><button id="city-place-pump" type="button" aria-pressed="false">Place 300 L/s Pump</button>
             <button id="city-clear-pump" type="button" hidden>Remove pump</button></div>
           <p class="note" id="city-pump-location" hidden></p>
@@ -145,7 +146,9 @@
       <h3 id="micro-location"></h3><p id="micro-comparison"></p><p id="micro-reading" class="note"></p>
       <p id="micro-method" class="note"></p>
       <div class="city-inline-actions"><button id="micro-place" type="button" aria-pressed="false">Place 300 L/s Pump</button>
-        <button id="micro-run-pump" type="button" disabled>Re-run 30 m Zoom with Pump</button></div>
+        <button id="micro-run-pump" type="button" disabled>Re-run 30 m Zoom with Pump</button>
+        <button id="micro-auto-pump" type="button">Auto-Place Pump</button></div>
+      <ol id="micro-pump-results" class="note" aria-label="Modeled pump recommendations"></ol>
       <p id="micro-pump-impact" class="note" role="status"></p>
     </div>
   </div>

@@ -30,7 +30,8 @@ const reports = picker && data.report_severities ? connectCitizenReports({
   map, severities: data.report_severities, requiresToken: data.reports_require_token,
 }) : null;
 const municipal = picker && data.live_whatif ? connectMunicipalTools({
-  apiBase: data.route_api, redraw: draw, map,
+  apiBase: data.route_api, pilot: data.pilot_id, redraw: draw, map,
+  showImportedDrains: () => { showDrains.checked = true; },
   dryForcing: data.frames.every(frame => frame.rain_mm === 0),
   stopOtherPicking: () => { picker.stopPicking(); reports?.stopPicking(); },
   onTriage: result => {
@@ -100,13 +101,13 @@ for (const [cell, lengths] of nameLengths) {
   mainRoad[cell] = names.find(([name]) => !name.startsWith("Unnamed "))?.[0] ?? roadLabel[cell];
 }
 const drainPaths = new WeakMap();
-for (const scenario of Object.values(scenarios)) {
-  if (!scenario) continue;
+function drainagePaths(scenario) {
+  if (drainPaths.has(scenario)) return drainPaths.get(scenario);
   const pipes = new Path2D(), inlets = new Path2D();
   const radius = Math.min(width, height) * .28;
   for (const pipe of scenario.pipes || []) {
-    if (pipe.target === null) continue;
-    const from = scenario.inlets[pipe.source], to = scenario.inlets[pipe.target];
+    const from = scenario.inlets[pipe.source];
+    const to = pipe.target === null ? {row: from.row, column: from.column + .4} : scenario.inlets[pipe.target];
     pipes.moveTo((from.column + .5) * width, (from.row + .5) * height);
     pipes.lineTo((to.column + .5) * width, (to.row + .5) * height);
   }
@@ -115,9 +116,12 @@ for (const scenario of Object.values(scenarios)) {
     inlets.moveTo(x + radius, y);
     inlets.arc(x, y, radius, 0, 2 * Math.PI);
   }
-  drainPaths.set(scenario, {pipes, inlets});
+  const paths = {pipes, inlets};
+  drainPaths.set(scenario, paths);
+  return paths;
 }
 let activeDepths;
+let activeDrainage = scenarios[scenarioName];
 let nativeFeatures = [];
 const chart = connectReplayCharts({data, jump, clock: time});
 const mapView = createPilotMap({canvas:map, bounds:data.wgs84_bounds, redraw:renderMap, prepare:prepareMap, onPick:pickMap, onHover:hover,
@@ -838,7 +842,8 @@ function prepareMap() {
   id("cell-elevation").textContent = data.elevation_m[selected].toFixed(1) + " m";
   const [lat, lon] = data.coordinates[selected];
   id("cell-location").textContent = lat.toFixed(5) + "° N · " + lon.toFixed(5) + "° E";
-  if (data.live_routes) nativeFeatures = buildNativeFeatures(scenario);
+  activeDrainage = simulation?.custom_network_overlay ?? scenario;
+  if (data.live_routes) nativeFeatures = buildNativeFeatures(activeDrainage);
   const multiplier = simulation?.parameters?.rainfall_multiplier;
   id("native-scenario").textContent = simulation ? (multiplier == null ? "What-if" : multiplier + "× rain") :
     {baseline:"Baseline",network:"Open drains",blocked:"Blocked outfall"}[scenarioName];
@@ -865,11 +870,11 @@ function buildNativeFeatures(scenario) {
   }
   if (showDrains.checked) {
     for (const pipe of scenario.pipes || []) {
-      if (pipe.target === null) continue;
-      const coords = [pipe.source,pipe.target].map(i => [scenario.inlets[i].column+.5,scenario.inlets[i].row+.5]);
-      line(coords,"pipe","#172a33");
+      const from = scenario.inlets[pipe.source];
+      const to = pipe.target === null ? {row: from.row, column: from.column + .4} : scenario.inlets[pipe.target];
+      line([[from.column+.5,from.row+.5],[to.column+.5,to.row+.5]],"pipe","#172a33");
     }
-    for (const inlet of scenario.inlets) marker([inlet.column+.5,inlet.row+.5],"pin","#de8c18");
+    for (const inlet of scenario.inlets) marker([inlet.column+.5,inlet.row+.5],"pin","#de8c18","",inlet.label || inlet.name);
   }
   if (showLabels.checked) {
     for (const label of data.map_labels || []) marker(label.point,"pin","#48665e","",label.name);
@@ -904,7 +909,7 @@ function buildNativeFeatures(scenario) {
     for (const report of activeReports.values()) marker([report.col+.5,report.row+.5],"report",
       report.status === "verified" ? "#b32751" : "#9a600e","!");
   }
-  for (const pump of municipal?.state.pumps || []) marker([pump.col+.5,pump.row+.5],"pump","#006c80","P");
+  for (const pump of municipal?.state.pumps || []) marker([pump.col+.5,pump.row+.5],"pump",pump.optimized ? "#007c91" : "#006050","P");
   marker([selected%data.columns+.5,Math.floor(selected/data.columns)+.5],"selected","#18342c");
   return items;
 }
@@ -918,7 +923,7 @@ function renderMap() {
   if (data.roads && showRoads.checked) renderRoads();
 
   if (showDrains.checked) {
-    const {pipes,inlets} = drainPaths.get(scenarios[scenarioName]);
+    const {pipes,inlets} = drainagePaths(activeDrainage);
     context.strokeStyle = "#172a33";
     context.lineWidth = 2.5;
     context.setLineDash([8, 5]);

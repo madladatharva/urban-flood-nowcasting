@@ -281,6 +281,109 @@ async function layerChange(page,id,city) {
   assert.notEqual(await digest(),before,"What-if delta did not update the flood canvas");
 }
 
+async function sprint12Controls(page, route) {
+  const city = route.startsWith("/cities/");
+  const tide = /\/(mumbai|kurla)\/$/.test(route);
+  const controls = city ? "#city-boundary-forcing" : "#pilot-boundary-forcing";
+  await show(page, controls + " input[type=range]");
+  const highPreset = controls + (tide ? " .ui-presets button:last-child" : " .ui-presets button:nth-child(3)");
+  await click(page, highPreset);
+  assert.match(await page.$eval(controls + " output", node=>node.textContent),
+    tide ? /4\.8 m/ : /45,000 cusecs|35,000 cusecs/);
+  if (tide) await show(page, controls + " .risk-badge");
+  if (city) return;
+  await show(page, "#find-optimal-pumps");
+  if (route === "/pilots/kurla/") {
+    await page.select("#whatif-auto-count", "1");
+    const [response] = await transit(page,"/optimize-pumps",()=>click(page,"#find-optimal-pumps"));
+    const plan = await response.json();
+    assert.equal(plan.requested_pump_count,1);
+    assert.equal(plan.boundary_forcing.tidal_lock,true);
+  }
+  const box = await page.$eval(".pipe-import", region=>{
+    const rect=region.getBoundingClientRect();
+    const items=Array.from(region.querySelectorAll("a,button")).map(node=>node.getBoundingClientRect());
+    return {
+      outside:items.some(item=>item.left < rect.left-1 || item.right > rect.right+1 || item.width<=0),
+      overlap:items.some((a,i)=>items.slice(i+1).some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1 &&
+        Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)),
+    };
+  });
+  assert.deepEqual(box,{outside:false,overlap:false},"pipe import controls overlap or clip");
+  const drop = async (text, name) => {
+    await page.evaluate(({text,name})=>{
+      const payload=new DataTransfer();
+      payload.items.add(new File([text],name,{type:"application/json"}));
+      document.querySelector("#pipe-drop").dispatchEvent(new DragEvent("drop",{bubbles:true,dataTransfer:payload}));
+    }, {text,name});
+  };
+  await drop("{","invalid.json");
+  await show(page,"#pipe-error");
+  const template = await page.$eval("#pipe-template-geojson",async anchor=>{
+    const response=await fetch(anchor.href);
+    if (!response.ok) throw new Error("Pipe template was unavailable.");
+    const document=await response.json();
+    document.features.find(feature=>feature.geometry.type==="Point").properties.inlet_l_per_s=1;
+    return {document, header:response.headers.get("Content-Disposition")};
+  });
+  assert.match(template.header,/^attachment; filename=".+_pipe_template\.geojson"$/);
+  const [response] = await transit(page,"/simulate",()=>drop(JSON.stringify(template.document),"modified.geojson"));
+  const sim = await response.json();
+  assert.equal(sim.custom_network_summary.source_format,"geojson");
+  assert.equal(sim.custom_network_overlay.inlets[0].inlet_lps,1);
+  assert.ok(sim.sim_id && sim.water_balance.max_abs_frame_error_litres < 1e-6);
+  assert.ok(Object.hasOwn(sim.impact,"peak_depth_delta_cm"));
+  await until(page,()=>document.querySelector("#pipe-summary:not([hidden])")?.textContent.includes("Custom GIS network loaded"));
+  assert.ok(await page.$eval("#show-drains",item=>item.checked));
+  await show(page,"#quick-impact");
+  await layout(page,"Municipal GIS with the imported network");
+}
+
+async function sprint12Replay(page, route) {
+  await Promise.all([page.waitForNavigation({waitUntil:"domcontentloaded"}),page.select("#run-switcher","imerg_monsoon")]);
+  try {
+    await until(page,()=>document.querySelector("#run-switcher:not(:disabled)")?.value==="imerg_monsoon");
+    await layout(page,"IMERG Monsoon Deluge");
+    const result = await page.evaluate(async route=>{
+      if (route==="/") {
+        const response=await fetch("/api/v1/cities");
+        return (await response.json()).cities;
+      }
+      const pilot = route.startsWith("/pilots/");
+      if (pilot) {
+        const state = JSON.parse(document.getElementById("replay-data").textContent);
+        return {source:state.rainfall_source, time:state.start};
+      }
+      const response=await fetch(route+"api/v1/overview");
+      if (!response.ok) throw new Error("Could not load the Whole-City IMERG frame.");
+      const state=await response.json();
+      return {source:state.rainfall_source?.name, time:state.valid_time_utc};
+    }, route);
+    if (route==="/") {
+      assert.match(result.mumbai.valid_time_utc,/^2024-07-07T/);
+      assert.match(result.pune.valid_time_utc,/^2024-07-25T/);
+      assert.match(result.pcmc.valid_time_utc,/^2024-07-25T/);
+    } else {
+      assert.match(result.source ?? "",/NASA GPM IMERG Final V07/);
+      const expected = /\/(mumbai|kurla)\/$/.test(route) ? "2024-07-07" :
+        route.startsWith("/pilots/") ? "2024-07-24" : "2024-07-25";
+      assert.match(result.time ?? "",new RegExp("^" + expected + "T"));
+      if (route.startsWith("/cities/")) {
+        await until(page,()=>document.getElementById("city-provenance").textContent.includes("NASA GPM IMERG Final V07"));
+      }
+    }
+    await click(page,"#open-audit");
+    await until(page,()=>[...document.querySelectorAll("#audit-content h3")]
+      .some(node=>node.textContent==="Live Ensemble Summary"));
+    const overflow = await page.$eval("#audit-dialog",dialog=>dialog.scrollWidth > dialog.clientWidth + 1);
+    assert.equal(overflow,false,"audit dialog clips horizontally");
+    await page.keyboard.press("Escape");
+  } finally {
+    await Promise.all([page.waitForNavigation({waitUntil:"domcontentloaded"}),page.select("#run-switcher","archive")]);
+    await until(page,()=>document.querySelector("#run-switcher:not(:disabled)")?.value==="archive");
+  }
+}
+
 async function run() {
   let browser;
   try {
@@ -344,7 +447,7 @@ async function run() {
           errors.length=failedAssets.length=0;
           tileBase=tileResponses.length;
           await page.goto(addr+route,{waitUntil:"domcontentloaded",timeout:20000});
-          await until(page,()=>document.querySelector("#run-switcher:not(:disabled)")?.options[0]?.text.includes("Benchmark"));
+          await until(page,()=>document.querySelector("#run-switcher:not(:disabled)")?.options[0]?.text === "Jul 2024 Forecast (NOAA GFS)");
           if (expectedTheme) assert.equal(await page.$eval("html",node=>node.dataset.theme),expectedTheme,"theme lost during navigation");
           await setTheme(page,theme);
           expectedTheme=theme;
@@ -383,6 +486,7 @@ async function run() {
             await chartCheck(page,city,theme);
             if (width===1280 && route==="/cities/mumbai/" && theme==="dark") await microThemeCheck(page);
             await layerChange(page,name,city);
+            await sprint12Controls(page,route);
             if (theme==="dark" && (route==="/cities/mumbai/" || route==="/pilots/kurla/")) await printCheck(page,city);
             await click(page,"[data-mode=citizen]");
             await page.evaluate(()=>window.scrollTo(0,0));
@@ -404,9 +508,21 @@ async function run() {
             await Promise.all([page.waitForNavigation({waitUntil:"domcontentloaded"}),page.select("#run-switcher","live")]);
             await until(page,()=>document.querySelector("#run-switcher").selectedOptions[0]?.text.startsWith("Live GFS"));
             await layout(page,label+" with live forecast selected");
+            const savedEnsemble = await page.evaluate(async()=>{
+              const audit = await (await fetch("/api/v1/validation")).json();
+              return audit.ensemble_for_active_run && audit.ensemble_summary;
+            });
+            if (savedEnsemble) {
+              await click(page,"#open-audit");
+              await until(page, count=>[...document.querySelectorAll("#audit-content section")].some(section=>
+                section.querySelector("h3")?.textContent==="Live Ensemble Summary" &&
+                section.querySelectorAll("tbody tr").length===count), Object.keys(savedEnsemble.locations).length);
+              await page.keyboard.press("Escape");
+            }
             await Promise.all([page.waitForNavigation({waitUntil:"domcontentloaded"}),page.select("#run-switcher","archive")]);
             await until(page,()=>document.querySelector("#run-switcher:not(:disabled)")?.value==="archive");
           }
+          await sprint12Replay(page,route);
           assert.deepEqual(errors,[],"console/JS errors");
           assert.deepEqual(failedAssets,[],"failed assets");
           ++passes;

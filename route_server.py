@@ -21,7 +21,9 @@ from city_areas import CITY_AREAS
 from city_map_page import navigation, render_city_map
 from city_nowcast import CityRunSelection, city_api, load_city_runs
 from city_overview_page import render_city_overview
-from gis_export import GeoJSONExport, pilot_geojson
+from gis_export import GeoJSONBody, GeoJSONExport, pilot_geojson
+from monsoon_benchmark import SOURCE as IMERG_SOURCE, frame_times as imerg_frame_times, read_pack
+from network_import import MAX_SIMULATION_BYTES, NetworkDownload, network_template
 from landcover import read_landcover
 from rainfall import STEP_MINUTES
 from real_terrain import (
@@ -29,7 +31,7 @@ from real_terrain import (
     StudyArea, add_area_argument, load_study_elevations, study_grid_transform,
 )
 from replay_map import map_data, read_drainage_comparisons, read_replay, render_map_html
-from report_api import (
+from report_api import (MAX_POST_BYTES,
     REPORT_ACTION, ReportSnapshot, RequestError, change_report, create_report, expect_fields, read_post_body,
     summarize_reports,
 )
@@ -43,6 +45,7 @@ from run_manager import RunManager
 from shelters import (
     DRY_DEPTH_CM, EVACUATION_CATEGORIES, FACILITY_NOTICE, Facility, extract_facilities, high_ground_points,
 )
+from pump_optimizer import optimize_pumps
 from triage import TriageInputs, build_triage, format_dispatch, medical_road_is_closed
 from validation_report import build_pilot_audit, run_validation
 from whatif import RoadIndex, SimulationCache, SimulationInputs, load_simulation_inputs, run_whatif_simulation
@@ -178,10 +181,11 @@ class RouteReplay:
             raise RequestError(HTTPStatus.NOT_FOUND, "Unknown or expired simulation ID for this pilot.")
         return record
 
-    def simulate(self, body: dict) -> dict:
+    def simulate(self, body: dict, *, optimize=False) -> dict:
         if self.simulation_inputs is None:
             raise RequestError(HTTPStatus.NOT_FOUND, "What-if simulation inputs are unavailable for this pilot.")
-        record = run_whatif_simulation(self.simulation_inputs, body)
+        record = (optimize_pumps(self.simulation_inputs, body, facilities=self.facilities) if optimize
+                  else run_whatif_simulation(self.simulation_inputs, body))
         self.simulation_cache.put(record)
         return record.response
 
@@ -302,6 +306,7 @@ class RouteReplay:
             snapshot.overlays, snapshot.reports,
             record.junctions if record else inputs.junction_telemetry(scenario),
             record.sim_id if record else None, rainfall_source,
+            record.response.get("boundary_forcing") if record else None,
         ))
         return format_dispatch(analysis, as_text=output_format == "text") if dispatch else analysis
 
@@ -368,7 +373,8 @@ class RouteReplay:
         context = AdvisoryContext(self.pilot_id, self.study_area, time, scenario,
                                   "RED" if critical else depth_level(peak), peak, street_names, closures, selected_cell,
                                   record.sim_id if record else None,
-                                  self.window_status(datetime.now(UTC))["state"] in ("archived", "historical_replay"))
+                                  self.window_status(datetime.now(UTC))["state"] in ("archived", "historical_replay"),
+                                  record.response.get("boundary_forcing") if record else None)
         return build_advisory(context, lang)
 
     def compare(self, query: dict[str, list[str]], *, api_prefix: str = "/api/v1") -> dict:
@@ -597,7 +603,7 @@ def load_route_replay(
     )
 
 
-def handle_get(replay: RouteReplay, target: str, *, api_prefix: str = "/api/v1") -> tuple[HTTPStatus, dict | str | GeoJSONExport]:
+def handle_get(replay: RouteReplay, target: str, *, api_prefix: str = "/api/v1") -> tuple[HTTPStatus, dict | str | GeoJSONExport | NetworkDownload]:
     try:
         try:
             url = urlsplit(target)
@@ -625,6 +631,15 @@ def handle_get(replay: RouteReplay, target: str, *, api_prefix: str = "/api/v1")
         if url.path == f"{api_prefix}/validation":
             _validate_query(query, set(), "The validation endpoint takes no query parameters.")
             return HTTPStatus.OK, run_validation([replay])
+        if url.path == f"{api_prefix}/network-template":
+            _validate_query(query, {"format"}, "Use format=json or format=geojson.")
+            formats = query.get("format", ["geojson"])
+            if len(formats) != 1 or formats[0] not in {"json", "geojson"}:
+                raise ValueError("Use format=json or format=geojson.")
+            template = network_template(replay.simulation_inputs, replay.pilot_id, formats[0])
+            if not template:
+                raise RequestError(HTTPStatus.NOT_FOUND, "This replay has no illustrative storm network to download.")
+            return HTTPStatus.OK, template
         if url.path == f"{api_prefix}/simulate":
             _validate_query(query, {"sim_id"}, "Use a sim_id to retrieve a cached simulation.")
             if "sim_id" not in query:
@@ -660,6 +675,10 @@ def city_response(cities, url, body=None):
 
 
 def encode_response(status, data):
+    if isinstance(data, NetworkDownload):
+        body = GeoJSONBody(json.dumps(data.document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8"))
+        body.filename = data.filename
+        return status, body, data.content_type
     if isinstance(data, GeoJSONExport):
         return status, data.encode(), "application/geo+json"
     if isinstance(data, str):
@@ -702,8 +721,8 @@ def handle_post(
         if url.query:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Report writes do not take query parameters.")
         suffix = url.path.removeprefix(api_prefix + "/") if url.path.startswith(api_prefix + "/") else ""
-        if suffix == "simulate":
-            return HTTPStatus.OK, replay.simulate(body)
+        if suffix in {"simulate", "optimize-pumps"}:
+            return HTTPStatus.OK, replay.simulate(body, optimize=suffix == "optimize-pumps")
         if suffix == "reports":
             result = create_report(
                 replay._report_store(), replay.pilot_id, body, shape=replay.shape, crs=STUDY_CRS,
@@ -803,7 +822,9 @@ def serve_response(
                 data = manager.status()
         else:
             try:
-                data = run_validation(replays.values(), run=active.summary if active is not None else None)
+                latest = manager.status()["live_fetch"].get("ensemble_summary") if manager is not None else None
+                data = run_validation(replays.values(), run=active.summary if active is not None else None,
+                                      latest_ensemble=latest)
                 if loaded:
                     data["city_surfaces"] = {
                         key: {"label": city.terrain.area.label, "rainfall": city.metadata["rainfall_source"]["name"],
@@ -866,7 +887,7 @@ def serve_routes(
     replays: dict[str, RouteReplay], pages: dict[str, bytes], port: int, label: str,
     *, admin_token: str | None = None, manager: RunManager | None = None, on_listening=None, cities=None,
 ) -> None:
-    cities = CityRunSelection(cities) if cities and manager is not None else cities
+    cities = CityRunSelection(cities or {}) if manager is not None else cities
 
     class RouteHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -879,8 +900,14 @@ def serve_routes(
                 origin = self.headers.get("Origin")
                 if origin is not None and origin != f'http://{self.headers.get("Host")}':
                     raise RequestError(HTTPStatus.FORBIDDEN, "Writes must come from this viewer.")
+                path = urlsplit(self.path).path
+                simulation = path == "/api/v1/simulate" or path in {
+                    f"/pilots/{pilot}/api/v1/simulate" for pilot in STUDY_AREAS}
+                simulation = simulation or path == "/api/v1/optimize-pumps" or path in {
+                    f"/pilots/{pilot}/api/v1/optimize-pumps" for pilot in STUDY_AREAS}
                 body = read_post_body(self.rfile, self.headers.get_all("Content-Length", []),
-                                      transfer_encoding=self.headers.get("Transfer-Encoding"))
+                                      transfer_encoding=self.headers.get("Transfer-Encoding"),
+                                      max_bytes=MAX_SIMULATION_BYTES if simulation else MAX_POST_BYTES)
                 content = self.headers.get("Content-Type")
                 if content is not None and self.headers.get_content_type() != "application/json":
                     raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Send writes as application/json.")
@@ -962,6 +989,9 @@ def load_forecast_site(folder: Path, *, reports_require_token=False) -> tuple[di
     replays = {}
     pages = {}
     valid_times = None
+    imerg_pack = read_pack(folder)
+    if imerg_pack and blocked_pilots != STUDY_AREAS.keys():
+        raise ValueError("The IMERG benchmark needs baseline, open and blocked rasters for each pilot.")
     simulation_cache = SimulationCache()
     for area_id, area in STUDY_AREAS.items():
         roads = Path("data", f"{area_id}_osm_map.json")
@@ -970,11 +1000,16 @@ def load_forecast_site(folder: Path, *, reports_require_token=False) -> tuple[di
         blocked = blocked_paths[area_id] if area_id in blocked_pilots else None
         replay = load_route_replay(roads, depths, network, area=area, blocked_replay=blocked, pilot_id=area_id)
         replay.simulation_cache = simulation_cache
-        if not replay.forecast_issued_at_utc:
-            raise ValueError(f"{depths} needs to contain a timed rainfall forecast.")
         times = tuple(replay.scenarios["baseline"])
-        if valid_times is not None and times != valid_times:
-            raise ValueError("Choose one forecast folder with the same forecast times for every pilot.")
+        if imerg_pack:
+            if (replay.forecast_issued_at_utc or replay.rainfall_source != IMERG_SOURCE
+                    or times != imerg_frame_times(area_id)):
+                raise ValueError(f"{depths} does not match the IMERG benchmark rainfall window.")
+        else:
+            if not replay.forecast_issued_at_utc:
+                raise ValueError(f"{depths} needs to contain a timed rainfall forecast.")
+            if valid_times is not None and times != valid_times:
+                raise ValueError("Choose one forecast folder with the same forecast times for every pilot.")
         valid_times = times
         prefix = f"/pilots/{area_id}"
         replays[prefix] = replay
@@ -986,7 +1021,8 @@ def load_forecast_site(folder: Path, *, reports_require_token=False) -> tuple[di
     return replays, pages
 
 
-def serve_forecast(folder, port, reports_db, *, runs_root=None, admin_token=None, on_listening=None, cities=None):
+def serve_forecast(folder, port, reports_db, *, runs_root=None, admin_token=None, on_listening=None, cities=None,
+                   benchmark_path=None):
     if not (folder / "kurla.tif").is_file():
         raise FileNotFoundError(f"Missing Kurla forecast GeoTIFF in {folder}.")
     store = ReportsDB(reports_db)
@@ -994,7 +1030,7 @@ def serve_forecast(folder, port, reports_db, *, runs_root=None, admin_token=None
         def loader(path):
             return load_forecast_site(path, reports_require_token=admin_token is not None)
 
-        manager = RunManager(folder, loader, store, runs_root=runs_root)
+        manager = RunManager(folder, loader, store, runs_root=runs_root, benchmark_path=benchmark_path)
         try:
             startup = manager.snapshot()
             serve_routes(startup.replays, startup.pages, port, "Three-pilot forecast route viewer",

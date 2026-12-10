@@ -473,7 +473,8 @@
         id("city-sim-comparison").hidden = false;
         if (checkExpired) {
           if (overview.rainfall_multiplier != null) setRain(overview.rainfall_multiplier);
-          id("city-sim-status").textContent = "Active what-if · solved in " + units(overview.compute_ms, "ms", 1);
+          id("city-sim-status").textContent = "Active what-if · solved in " + units(overview.compute_ms, "ms", 1) +
+            (overview.boundary_forcing ? " · " + overview.boundary_forcing.label : "");
         }
       }
       id("city-map-status").textContent = "";
@@ -806,6 +807,7 @@
   const multiplier = id("rain-multiplier");
   const syncPreset = uiPresets(multiplier, id("cloudburst"));
   const simStatus = id("city-sim-status");
+  const boundary = uiBoundaryForcing(id("city-boundary-forcing"), data.city_id);
   function setRain(value) {
     multiplier.value = value;
     id("rain-value").textContent = value + "×";
@@ -827,12 +829,13 @@
     const run = id("run-city-sim");
     run.disabled = true;
     simStatus.textContent = "Running " + value + "× rainfall…";
-    latest("simulate", signal => request(base + "simulate", {signal, body:{rainfall_multiplier:value, pumps:state.pump ? [state.pump] : []}}), result => {
+    latest("simulate", signal => request(base + "simulate", {signal, body:{rainfall_multiplier:value, ...boundary.read(), pumps:state.pump ? [state.pump] : []}}), result => {
       run.disabled = false;
       state.sim = result.sim_id;
       state.residual = result.impact.max_absolute_water_balance_error_l;
       uiToast("City simulation solved in " + units(result.compute_ms,"ms",1));
-      simStatus.textContent = "Active what-if · " + value + "× rainfall · solved in " + units(result.compute_ms, "ms", 1);
+      simStatus.textContent = "Active what-if · " + value + "× rainfall · solved in " + units(result.compute_ms, "ms", 1) +
+        (result.boundary_forcing ? " · " + result.boundary_forcing.label : "");
       refreshContext();
     }, error => {
       run.disabled = false;
@@ -845,6 +848,7 @@
     state.sim = null;
     state.residual = null;
     clearPump();
+    boundary.reset();
     setRain(1);
     simStatus.textContent = "Base data run restored.";
     refreshContext();

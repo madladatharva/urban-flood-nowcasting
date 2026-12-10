@@ -462,3 +462,81 @@ function uiPresets(input, existing) {
   sync();
   return sync;
 }
+
+/* Controls describe planning inputs. Scenario values only change on a solve. */
+function uiBoundaryForcing(container, area, changed = () => {}) {
+  const key = area?.replace(/_city$/, "");
+  const tide = key === "mumbai" || key === "kurla";
+  const cityPresets = {
+    pune: [["Normal", 0], ["Alert 25k", 25000], ["Flood 45k", 45000], ["Jul 2024 Peak scenario 55k", 55000]],
+    pcmc: [["Normal", 0], ["Pavana Release 15k", 15000], ["Severe 35k", 35000]],
+  };
+  const field = tide ? "tide_level_m" : "dam_discharge_cusecs";
+  const presets = tide ? [["Low Tide 2.0 m", 2], ["Spring Tide 4.2 m", 4.2], ["High-Tide Lock 4.8 m", 4.8]]
+    : cityPresets[key];
+  if (!presets || !container) return {read: () => ({}), reset: () => {}};
+  const label = document.createElement("label");
+  label.htmlFor = container.id + "-level";
+  label.textContent = tide ? "Arabian Sea Tide Level (m)" :
+    (key === "pune" ? "Khadakwasla Dam Release (cusecs)" : "Pavana / Mula Dam Release (cusecs)");
+  const slider = document.createElement("input");
+  slider.id = label.htmlFor;
+  slider.type = "range";
+  slider.min = tide ? "1.5" : "0";
+  slider.max = tide ? "5.2" : (key === "pune" ? "55000" : "45000");
+  slider.step = tide ? "0.1" : "1000";
+  const reading = document.createElement("output");
+  reading.setAttribute("for", slider.id);
+  const warning = document.createElement("span");
+  warning.className = "risk-badge";
+  warning.dataset.risk = "severe";
+  warning.setAttribute("role", "status");
+  warning.textContent = "Tidal Lock: Gravity outfalls closed";
+  const chips = document.createElement("div");
+  chips.className = "ui-presets";
+  const info = document.createElement("p");
+  info.className = "note";
+  info.textContent = "Parameterized planning scenario.";
+  let active = false;
+  function show() {
+    const value = Number(slider.value);
+    reading.textContent = tide ? (active ? value.toFixed(1) + " m" : "Normal tide") :
+      value.toLocaleString("en-IN") + " cusecs";
+    warning.hidden = !tide || !active || value < 4.5;
+    buttons.forEach(([button, amount]) => button.setAttribute("aria-pressed", String(active && amount === value)));
+  }
+  const buttons = presets.map(([name, amount]) => {
+    const button = uiButton(name);
+    button.addEventListener("click", () => {
+      slider.value = amount;
+      slider.dispatchEvent(new Event("input"));
+    });
+    chips.append(button);
+    return [button, amount];
+  });
+  slider.addEventListener("input", () => {
+    active = true;
+    show();
+    changed();
+  });
+  const reset = () => {
+    active = false;
+    slider.value = tide ? "2" : "0";
+    show();
+  };
+  container.append(label, reading, slider, chips, warning, info);
+  container.hidden = false;
+  reset();
+  return {read: () => active ? {[field]: Number(slider.value)} : {}, reset};
+}
+
+function uiPumpResults(container, pumps) {
+  container.replaceChildren(...pumps.map(pump => {
+    const item = document.createElement("li");
+    const place = pump.street_name || "Cell " + (pump.row + 1) + ", " + (pump.col + 1);
+    item.textContent = place + " · " + pump.cell_depth_before_cm.toFixed(3) + " → " +
+      pump.cell_depth_after_cm.toFixed(3) + " cm · " +
+      pump.marginal_roads_reopened_m.toLocaleString("en-IN") + " m of road reopened in this trial";
+    return item;
+  }));
+}

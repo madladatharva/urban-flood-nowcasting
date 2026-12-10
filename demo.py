@@ -10,6 +10,7 @@ import sqlite3
 from rasterio.errors import RasterioError
 
 from city_nowcast import DEFAULT_CITY_RUN, load_city_runs
+from monsoon_benchmark import PACK_PATH
 from reports_db import ReportsDB
 from route_server import serve_forecast
 from routing import IST
@@ -55,7 +56,14 @@ def clear_demo_reports(path):
 def print_banner(url, run, cities=None):
     start = datetime.fromisoformat(run["window_start_utc"]).astimezone(IST)
     end = datetime.fromisoformat(run["window_end_utc"]).astimezone(IST)
-    print(f"Urban Flood Nowcasting · {run['label']} · {start:%d %b %Y %H:%M}–{end:%H:%M} IST")
+    print(f"Urban Flood Nowcasting · {run['label']}")
+    if run["window_mode"] == "per_pilot":
+        for pilot, info in run["pilots"].items():
+            starts = datetime.fromisoformat(info["window_start_utc"]).astimezone(IST)
+            ends = datetime.fromisoformat(info["window_end_utc"]).astimezone(IST)
+            print(f"{pilot:<19}{starts:%d %b %Y %H:%M}–{ends:%H:%M} IST")
+    else:
+        print(f"{start:%d %b %Y %H:%M}–{end:%H:%M} IST")
     origin = url.rstrip("/")
     print(f"Overview           {url if cities else origin + '/overview/'}")
     for key, label in (("mumbai", "Mumbai"), ("pune", "Pune"), ("pcmc", "PCMC")):
@@ -83,7 +91,8 @@ def main(argv=None):
         if args.fresh_db:
             clear_demo_reports(reports)
         serve_forecast(folder, args.port, reports, admin_token=args.admin_token, runs_root=extra,
-                       on_listening=lambda url, run: print_banner(url, run, cities), cities=cities)
+                       on_listening=lambda url, run: print_banner(url, run, cities), cities=cities,
+                       benchmark_path=ROOT / PACK_PATH)
     except (OSError, ValueError, sqlite3.Error, RasterioError) as error:
         parser.error(str(error))
 

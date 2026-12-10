@@ -25,6 +25,7 @@ class SurfaceBalance:
 class SurfaceRun:
     depth_cm: np.ndarray
     balances: tuple[SurfaceBalance, ...]
+    upstream_cell_litres: tuple[tuple[tuple[int, float], ...], ...] = ()
 
 
 def _mask(values, shape, default, name):
@@ -37,7 +38,8 @@ def _mask(values, shape, default, name):
 def simulate_surface(elevation_m, rainfall_mm, *, cell_size_m, step_minutes=30,
                      substep_seconds=DEFAULT_SUBSTEP_SECONDS, sea_mask=None, active_mask=None,
                      impervious_fraction=None, infiltration_rate_mm_per_hr=None, manning_n=None,
-                     boundary_inflows=(), boundary_outlets=(), pumps=()):
+                     boundary_inflows=(), boundary_outlets=(), pumps=(), floodplain_inflows=(),
+                     locked_coast=None):
     """Start dry. Forcing is one uniform value or one spatial grid per interval."""
     terrain = np.asarray(elevation_m, dtype=float)
     if terrain.ndim != 2 or not terrain.size:
@@ -66,11 +68,18 @@ def simulate_surface(elevation_m, rainfall_mm, *, cell_size_m, step_minutes=30,
     first = np.concatenate((indexes[:, :-1].ravel(), indexes[:-1].ravel()))
     second = np.concatenate((indexes[:, 1:].ravel(), indexes[1:].ravel()))
     faces = valid.ravel()[first] & valid.ravel()[second] & (land[first] | land[second])
+    if locked_coast is not None:
+        closed = _mask(locked_coast, shape, False, "locked_coast").ravel()
+        faces &= ~((closed[first] & sea[second]) | (closed[second] & sea[first]))
     first, second = first[faces], second[faces]
     face_width_n = cell_size_m / ((roughness[first] + roughness[second]) / 2)
     steps = ceil(step_minutes * 60 / substep_seconds)
     durations = [min(substep_seconds, step_minutes * 60 - i * substep_seconds) for i in range(steps)]
     inflows = _boundary_volumes(boundary_inflows, *shape, len(rain), step_minutes)
+    interior = _boundary_volumes(floodplain_inflows, *shape, len(rain), step_minutes, interior=True)
+    if inflows.keys() & interior.keys():
+        raise ValueError("List a receiving cell only once across boundary and floodplain inflows.")
+    inflows.update(interior)
     outlets = _outlet_limits(boundary_outlets, *shape, cell_area)
     if any(not land[cell] for cell in (*inflows, *outlets)):
         raise ValueError("Land boundary inflows and outlets must be on valid land.")
@@ -92,6 +101,7 @@ def simulate_surface(elevation_m, rainfall_mm, *, cell_size_m, step_minutes=30,
     stored = np.zeros(terrain.size)
     depths = np.empty((len(rain), *shape))
     balances = []
+    cell_inflows = []
     for index, frame in enumerate(rain):
         previous = stored
         rainfall = np.where(land, frame.ravel() * cell_area, 0)
@@ -119,6 +129,8 @@ def simulate_surface(elevation_m, rainfall_mm, *, cell_size_m, step_minutes=30,
                 pumped.append(float(removed.sum()))
         rain_l = float(rainfall.sum())
         upstream_l = fsum(upstream)
+        if inflows:
+            cell_inflows.append(tuple((int(cell), float(litres)) for cell, litres in zip(inflow_cells, upstream)))
         soil_l = float(absorbed.sum())
         discharge_l = fsum(discharge)
         pump_l = fsum(pumped)
@@ -139,4 +151,4 @@ def simulate_surface(elevation_m, rainfall_mm, *, cell_size_m, step_minutes=30,
         storage_l = float(stored.sum())
         balances.append(SurfaceBalance(rain_l, upstream_l, storage_l, soil_l, discharge_l, pump_l, error, correction))
         depths[index] = stored.reshape(shape) / (10 * cell_area)
-    return SurfaceRun(depths, tuple(balances))
+    return SurfaceRun(depths, tuple(balances), tuple(cell_inflows))

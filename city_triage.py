@@ -146,6 +146,7 @@ def summarize_city(city, sim, index, locations=None):
         "city_id": area.key, "city_label": area.label, "valid_time_utc": utc_stamp(city.times[index]),
         "forecast_window_end_utc": utc_stamp(city.times[-1]), "alert_level": depth_level(peak),
         "peak_remaining_depth_cm": round(peak, 3),
+        **({"boundary_forcing": sim.boundary_forcing} if getattr(sim, "boundary_forcing", None) else {}),
         "flooded_land_km2_ge_10cm": round(int(((frame >= CAUTION_CM) & land.ravel()).sum()) * cell_km2, 5),
         "flooded_land_km2_ge_20cm": round(int(((frame >= SUBMERGED_CM) & land.ravel()).sum()) * cell_km2, 5),
         "flagged_arterial_km": round(city.routing.flagged_km(frame, ARTERIAL_CM), 5),

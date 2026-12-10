@@ -341,6 +341,7 @@
               <label for="whatif-clog">Global drain clogging</label><output id="whatif-clog-value" for="whatif-clog">0%</output>
               <input id="whatif-clog" type="range" min="0" max="100" step="10" value="0">
             </div>
+            <div id="pilot-boundary-forcing" class="whatif-range" hidden></div>
             <details id="junction-options" hidden><summary>Set individual junctions</summary><div id="junction-controls"></div></details>
             <div class="route-option">
               <label for="pump-capacity">Pump capacity</label>
@@ -355,10 +356,40 @@
               <button id="run-whatif" type="button">Run Live Simulation</button>
               <button id="reset-whatif" class="text-button" type="button">Reset</button>
             </div>
+            <section class="whatif-optimizer">
+              <h3>Auto-Optimize Pumps</h3>
+              <div class="route-option">
+                <label for="whatif-auto-count">Pumps at 300 L/s each</label>
+                <select id="whatif-auto-count"><option>1</option><option selected>2</option><option>3</option></select>
+              </div>
+              <div class="route-option">
+                <label for="whatif-auto-objective">Objective</label>
+                <select id="whatif-auto-objective">
+                  <option value="balanced">Balanced</option><option value="roads">Reopen Roads</option>
+                  <option value="peak_depth">Cut Peak</option>
+                </select>
+              </div>
+              <button id="find-optimal-pumps" class="primary-button" type="button">Find Optimal Pumps</button>
+              <ol id="whatif-recommendations" class="note" aria-label="Modeled pump recommendations"></ol>
+            </section>
+            <section class="pipe-import" aria-labelledby="pipe-import-title">
+              <h3 id="pipe-import-title">Municipal Pipe GIS Import</h3>
+              <div class="pipe-templates">
+                <a class="city-button" id="pipe-template-geojson" download>Download Template (GeoJSON)</a>
+                <a class="city-button" id="pipe-template-json" download>Download Template (JSON)</a>
+              </div>
+              <div id="pipe-drop" class="pipe-drop">
+                <button id="pipe-pick" type="button">Upload Pipe Network &amp; Simulate</button>
+                <input id="pipe-file" type="file" accept=".json,.geojson,application/json,application/geo+json" hidden>
+                <p class="note">Choose or drop a JSON or WGS84 GeoJSON file up to 256 KiB.</p>
+              </div>
+              <p id="pipe-summary" class="pipe-summary" role="status" hidden></p>
+              <p id="pipe-error" class="pipe-error" role="alert" hidden></p>
+            </section>
             <p class="note" id="whatif-status" role="status"></p>
             <dl class="model-readings whatif-impact" id="whatif-impact" hidden>
               <div><dt>Peak depth</dt><dd id="whatif-peak"></dd></div>
-              <div><dt>Flagged roads, final frame at 10 cm+</dt><dd id="whatif-road"></dd></div>
+              <div><dt id="whatif-road-basis">Flagged roads, final frame at 10 cm+</dt><dd id="whatif-road"></dd></div>
               <div><dt>Hazard cells Δ · 15 / 25 cm</dt><dd id="whatif-hazards"></dd></div>
               <div><dt>Water pumped</dt><dd id="whatif-pumped"></dd></div>
               <div><dt>Compute time</dt><dd id="whatif-runtime"></dd></div>

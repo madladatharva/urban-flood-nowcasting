@@ -158,6 +158,9 @@ def city_sitrep(city, sim, index, *, output_format="json", sim_id=None):
         f"Flagged arterial road length ≥15 cm: {result['flagged_arterial_km']:.3f} km.",
     ]
 
+    if boundary := result.get("boundary_forcing"):
+        lines.insert(2, boundary["label"] + " (parameterized planning scenario).")
+
     def section(title, items, label):
         lines.extend(("", title))
         lines.extend(label(item) for item in items)

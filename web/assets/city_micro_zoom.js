@@ -11,6 +11,7 @@ function connectStreetZoom({api, request, units, time}) {
   const slider = id("micro-time");
   const place = id("micro-place");
   const runPump = id("micro-run-pump");
+  const autoPump = id("micro-auto-pump");
   let target, result, storm, terrain, controller, roadPaths, pumpVolumes;
   const camera = createPilotMap({canvas, redraw:renderMap, onHover:readCell, onPick(x, y) {
     if (x >= 0 && y >= 0 && x < size && y < size) {
@@ -75,6 +76,11 @@ function connectStreetZoom({api, request, units, time}) {
       ctx.strokeStyle = color;
       ctx.strokeRect(cell.col * side + 1, cell.row * side + 1, side - 2, side - 2);
     }
+    for (const {row, col} of result.recommended_pumps || []) {
+      ctx.strokeStyle = "#00c2d7";
+      ctx.lineWidth = 4 / scale;
+      ctx.strokeRect(col * side + 1, row * side + 1, side - 2, side - 2);
+    }
     ctx.restore();
   }
 
@@ -110,19 +116,19 @@ function connectStreetZoom({api, request, units, time}) {
     camera.paint();
   }
 
-  async function run(pumped) {
+  async function run(pumped, automatic = false) {
     controller?.abort();
     const current = new AbortController();
     controller = current;
     place.disabled = true;
-    runPump.disabled = true;
-    status.textContent = pumped ? "Running with the virtual pump…" : "Solving the 30 m surface grid…";
+    runPump.disabled = autoPump.disabled = true;
+    status.textContent = automatic ? "Evaluating local pump placements…" : pumped ? "Running with the virtual pump…" : "Solving the 30 m surface grid…";
     try {
-      const body = {...target, ...(pumped ? {pumps:[{...pump, capacity_l_per_s:300}]} : {})};
+      const body = {...target, ...(automatic ? {auto_optimize_pumps:1} : pumped ? {pumps:[{...pump, capacity_l_per_s:300}]} : {})};
       const value = await request(api, {body, signal:current.signal});
       if (current !== controller || !dialog.open) return;
       result = value;
-      if (!pumped) {
+      if (!pumped && !automatic) {
         storm = result;
         cacheStaticLayers();
       } else {
@@ -133,13 +139,21 @@ function connectStreetZoom({api, request, units, time}) {
       id("micro-method").textContent = [result.methodology, ...result.warnings].join(" ");
       id("micro-content").hidden = false;
       status.textContent = "";
+      if (automatic) {
+        pump = null;
+        setPicking(false);
+        id("micro-pump-impact").textContent = result.recommended_pumps.length ?
+          "Solved in " + units(result.compute_ms, "ms", 1) + " · " + result.evaluations_run + " simulations." :
+          "No candidate improved this 900 m scenario.";
+      }
+      uiPumpResults(id("micro-pump-results"), result.recommended_pumps || []);
       updateFrame();
       if (pumped) uiToast("Street pump scenario solved in " + units(result.compute_ms,"ms",1));
     } catch (error) {
       if (current === controller && error.name !== "AbortError") status.textContent = error.message;
     } finally {
       if (current === controller) {
-        place.disabled = !result;
+        place.disabled = autoPump.disabled = !result;
         runPump.disabled = !pump;
       }
     }
@@ -154,6 +168,7 @@ function connectStreetZoom({api, request, units, time}) {
       return;
     }
     pump = {...inspecting};
+    id("micro-pump-results").replaceChildren();
     result = storm;
     status.textContent = "";
     id("micro-pump-impact").textContent = "Pump placed. Re-run the zoom to compare depths.";
@@ -200,6 +215,7 @@ function connectStreetZoom({api, request, units, time}) {
     status.textContent = active ? "Select a flooded cell on the grid." : "";
   });
   runPump.addEventListener("click", () => run(true));
+  autoPump.addEventListener("click", () => run(false, true));
   dialog.addEventListener("close", () => {
     controller?.abort();
     camera.cancelGesture();
@@ -219,6 +235,7 @@ function connectStreetZoom({api, request, units, time}) {
     camera.reset();
     id("micro-content").hidden = true;
     id("micro-pump-impact").textContent = "";
+    id("micro-pump-results").replaceChildren();
     if (!dialog.open) dialog.showModal();
     run(false);
   }};
