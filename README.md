@@ -18,7 +18,7 @@ From the repository root, create a Python environment and run the synthetic grid
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python grid.py
+.venv/bin/python -m pravah.model.grid
 ```
 
 The example prints rainfall, drainage, stored water and depth for a small terrain grid.
@@ -49,18 +49,25 @@ Rainfall and terrain feed the flood solver. The solver writes timed depth grids,
 
 | Where | What lives there |
 | --- | --- |
-| [Python entry points and modules](.) | `demo.py` launches the viewer, `route_server.py` serves the API, `nowcast.py` builds pilot forecasts, and `city_nowcast.py` builds city grids. Model, routing and data modules sit alongside these entry points. |
-| [web/templates](web/templates/) | The HTML layouts for the overview, city maps and Street Labs. |
-| [web/assets](web/assets/) | Map rendering, charts, controls, styles and theme code. |
-| [tests](tests/) | Python checks and the Chrome layout audit. |
+| [demo.py](demo.py) | Starts the multi-city demo. |
+| [pravah/model](pravah/model/) | Surface hydraulics, drainage, boundary conditions and pump scenarios. |
+| [pravah/forecast](pravah/forecast/) | Weather inputs, forecast builds, the IMERG benchmark and run selection. |
+| [pravah/cities](pravah/cities/) | City coverage, terrain and road data, city nowcasts and Street Zoom. |
+| [pravah/mobility](pravah/mobility/) | Road graphs, flood-screened routing and refuge candidates. |
+| [pravah/operations](pravah/operations/) | Incident reports, advisories, municipal triage, exports and validation. |
+| [pravah/server](pravah/server/) and [web](web/) | HTTP API, page rendering, HTML templates, styles and browser scripts. |
+| [tests](tests/) and [benchmarks](benchmarks/) | Unit, integration and browser checks, plus the compound flooding benchmark. |
 | [examples](examples/) | Sample rainfall, observation and illustrative drainage inputs. |
 | [docs](docs/) | The [operations guide](docs/OPERATIONS.md), [demo walkthrough](docs/DEMO_WALKTHROUGH.md) and [requirements checklist](docs/requirements.md). |
+
+Local inputs live under `data/`, including `terrain/`, `roads/`, `gfs/` and `imerg/`. Generated results live under `outputs/`, with separate folders for city runs, forecasts, benchmarks, replays and the reports database. Git ignores both directories.
 
 ## Verify a change
 
 ```sh
 .venv/bin/python -m unittest discover -v
-.venv/bin/python tests/verify_ui_layout.py
+.venv/bin/python -m tests.browser.verify_ui_layout
+.venv/bin/python -m tests.browser.verify_showcase
 ```
 
 The browser audit requires the prepared demo data, Node.js with Puppeteer available, and Chrome. Set `CHROME_PATH` if Chrome is installed in a different location. The audit uses a temporary reports database and checks all seven pages at desktop and mobile sizes in both themes, plus the offline export.

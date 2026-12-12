@@ -407,7 +407,77 @@ function mountSpatial({city, live}) {
     (mode === "municipal" ? municipal : citizen)(index);
   }
   initTheme();
-  return {layerState, activeSimulation(active) { activeSimulation(active); impact.hidden = !active; }, updatePick, showPanel, stage};
+  return {layerState, showImpact() { delta.select(1); }, activeSimulation(active) { activeSimulation(active); impact.hidden = !active; }, updatePick, showPanel, stage};
+}
+
+const departureStrips = new WeakMap();
+
+function uiDepartures(container, departure, selected, jump, detour) {
+  if (!departure?.frames.length) {
+    container.hidden = true;
+    return;
+  }
+  if (departureStrips.get(container) !== departure) {
+    const clock = new Intl.DateTimeFormat("en-GB",
+      {timeZone:"Asia/Kolkata", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+    const label = stamp => clock.format(new Date(stamp));
+    const title = document.createElement("h3");
+    title.textContent = "Best time to leave";
+    const badge = document.createElement("p");
+    badge.className = "departure-best";
+    const best = departure.frames.find(frame => frame.time_utc === departure.recommended_time_utc);
+    badge.textContent = best
+      ? "Safest window: " + label(best.time_utc) + " IST · " + best.modelled_peak_cm.toFixed(1) + " cm"
+      : "No screened departure in this window";
+    badge.dataset.recommended = String(Boolean(best));
+    const chips = document.createElement("div");
+    chips.className = "departure-chips";
+    const labels = {clear:"Clear", caution:"Slow", avoid:"Avoid", unknown:"Unknown"};
+    for (const [index, frame] of departure.frames.entries()) {
+      const offset = index ? "T+" + (Date.parse(frame.time_utc) - Date.parse(departure.frames[0].time_utc)) / 60000 + "m" : "T+0";
+      const button = uiButton("");
+      button.dataset.time = frame.time_utc;
+      button.dataset.risk = frame.risk;
+      button.dataset.best = String(frame === best);
+      const parts = [label(frame.time_utc), offset, frame.modelled_peak_cm.toFixed(1) + " cm", labels[frame.risk]];
+      for (const [index, part] of parts.entries()) {
+        const text = document.createElement(index === 0 ? "strong" : "span");
+        text.textContent = part;
+        button.append(text);
+      }
+      const report = frame.verified_closure ? " · Verified closure" :
+        frame.verified_depth_override ? " · Verified depth " + frame.effective_peak_cm.toFixed(1) + " cm" : "";
+      button.title = parts[0] + " IST · " + parts[2] + " modelled · " + parts[3] + report;
+      button.setAttribute("aria-label", button.title + (frame === best ? " · Recommended" : ""));
+      button.addEventListener("click", () => jump(frame.time_utc));
+      chips.append(button);
+    }
+    const scope = document.createElement("p");
+    scope.className = "note";
+    scope.textContent = "Peak depth on the displayed " + (detour ? "screened path" : "shortest path") +
+      " · six frame times in IST";
+    container.replaceChildren(title, badge, chips, scope);
+    departureStrips.set(container, departure);
+  }
+  for (const button of container.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(Date.parse(button.dataset.time) === Date.parse(selected)));
+  }
+  container.hidden = false;
+}
+
+function uiEngineeringReading(field, reading) {
+  const token = document.querySelector('meta[name="flood-run-token"]').content;
+  const key = "ufn-engineering/" + token;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || "{}");
+    if (field) {
+      saved[field] = reading;
+      sessionStorage.setItem(key, JSON.stringify(saved));
+    }
+    return saved;
+  } catch {
+    return {};
+  }
 }
 
 function uiRainBar(button, rain, maximum, label) {
@@ -527,7 +597,10 @@ function uiBoundaryForcing(container, area, changed = () => {}) {
   container.append(label, reading, slider, chips, warning, info);
   container.hidden = false;
   reset();
-  return {read: () => active ? {[field]: Number(slider.value)} : {}, reset};
+  return {read: () => active ? {[field]: Number(slider.value)} : {}, reset, set(value) {
+    slider.value = value;
+    slider.dispatchEvent(new Event("input"));
+  }};
 }
 
 function uiPumpResults(container, pumps) {

@@ -29,6 +29,7 @@
         <select id="run-switcher" aria-label="Data run" disabled><option>Loading data run…</option></select>
         <button id="fetch-live" type="button"><span class="fetch-spinner" hidden aria-hidden="true"></span>Fetch Live GFS</button>
       </div>
+      <button id="demo-tour" type="button" aria-pressed="false" hidden>Demo Tour</button>
       <button id="open-audit" class="text-button" type="button">Audit &amp; Methodology</button>
       <button id="theme-toggle" type="button" aria-label="Dark mode" aria-pressed="false" hidden></button>
       <p id="live-run-status" class="screen-reader-only" role="status" hidden></p>
@@ -86,6 +87,7 @@
             <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
             <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
             <button id="zoom-reset" type="button">Reset View</button>
+            <button id="zoom-3d" type="button" aria-label="Tilt map in 3D" aria-pressed="false" hidden>3D</button>
             <output id="zoom-level">1.0×</output>
           </div>
           <p id="pick-banner" role="status" hidden></p>
@@ -183,9 +185,9 @@
               <p id="street-message-end" class="note street-message" role="status"></p>
             </div>
             <p class="note" id="picker-guidance" aria-live="polite"></p>
-            <div class="picker-actions">
-              <button id="example-route" class="text-button" type="button" hidden disabled>Try an example trip</button>
-              <button id="clear-route" class="text-button" type="button" disabled>Clear route</button>
+            <div class="picker-actions route-shortcuts">
+              <button id="example-route" class="route-shortcut-button" type="button" hidden disabled>Try an example trip</button>
+              <button id="clear-route" class="route-shortcut-button" type="button" disabled>Clear route</button>
             </div>
           </div>
           <p class="note" id="route-status" aria-live="polite"></p>
@@ -203,6 +205,7 @@
               </div>
             </dl>
             <p id="temporal-advisory" class="note route-advisory" aria-live="polite" hidden></p>
+            <section id="route-departures" class="departure-window" hidden></section>
             <p id="route-report-cautions" class="note report-caution" aria-live="polite" hidden></p>
             <label class="scenario"><input id="show-routes" type="checkbox" checked>Show routes on map</label>
             <ul id="route-legend">
@@ -455,7 +458,42 @@
     </header>
     <p id="audit-status" role="status"></p>
     <p class="note audit-scroll-note">Swipe wide tables to see more columns.</p>
-    <div id="audit-content"></div>
+    <div id="audit-tabs">
+      <div id="audit-content"></div>
+      <div id="audit-architecture">
+        <h3>System architecture</h3>
+        <svg class="architecture-diagram" viewBox="0 0 430 373" role="img" aria-labelledby="architecture-title architecture-description">
+          <title id="architecture-title">Urban Flood Nowcasting system architecture</title>
+          <desc id="architecture-description">Four stages show how data flows from real inputs through the flood model and decision tools to the civic viewer.</desc>
+          <g class="architecture-boxes">
+            <rect x="5" y="5" width="420" height="68" rx="9"/>
+            <rect x="5" y="102" width="420" height="68" rx="9"/>
+            <rect x="5" y="199" width="420" height="68" rx="9"/>
+            <rect x="5" y="296" width="420" height="68" rx="9"/>
+          </g>
+          <path class="architecture-arrows" d="M215 78v18m-5-6 5 6 5-6 M215 175v18m-5-6 5 6 5-6 M215 272v18m-5-6 5 6 5-6"/>
+          <g class="architecture-titles">
+            <text x="22" y="25">Real data inputs</text>
+            <text x="22" y="122">Coupled 1D–2D physics engine</text>
+            <text x="22" y="219">Decision and optimization layer</text>
+            <text x="22" y="316">Civic command interface</text>
+          </g>
+          <g class="architecture-notes">
+            <text x="22" y="46">Copernicus 30 m DEM · OpenStreetMap roads</text>
+            <text x="22" y="62">NOAA GFS · NASA IMERG · Open-Meteo</text>
+            <text x="22" y="143">Vectorized NumPy Manning flow · coupled pilot pipes</text>
+            <text x="22" y="159">Tide and dam-release scenarios</text>
+            <text x="22" y="240">Vehicle-screened Dijkstra · greedy pump siting</text>
+            <text x="22" y="256">Spatial separation of pumps · SQLite citizen reports</text>
+            <text x="22" y="337">MapLibre WebGL 2D / 3D · QGIS GeoJSON exports</text>
+            <text x="22" y="353">Multilingual advisories · municipal triage</text>
+          </g>
+        </svg>
+        <h3>Verified performance and integrity</h3>
+        <dl id="audit-scorecard" class="engineering-scorecard"></dl>
+        <p id="audit-engineering-note" class="note"></p>
+      </div>
+    </div>
   </dialog>
         <dialog id="dispatch-dialog" aria-labelledby="dispatch-title">
           <h2 id="dispatch-title">Municipal dispatch brief</h2>

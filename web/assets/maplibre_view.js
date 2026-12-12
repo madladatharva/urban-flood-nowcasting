@@ -2,6 +2,8 @@
 const distribution = "https://cdn.jsdelivr.net/npm/maplibre-gl@6.21.0/dist/";
 const provider = "https://tiles.openfreemap.org";
 const vectorStyles = new Set(["liberty","positron","dark"]);
+const localFallbackDelay = 3000;
+const connectionDeadline = 15000;
 const osmAttribution = '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>';
 const rasterStyles = {
   osm:{url:"https://tile.openstreetmap.org/{z}/{x}/{y}.png", attribution:osmAttribution},
@@ -49,7 +51,7 @@ async function baseStyle(choice, signal) {
   };
 }
 
-function connect({canvas, corners, width, height, rows, cols, overlay, pick, hover, hideHover, activate, onFallback}) {
+function connect({canvas, corners, width, height, rows, cols, overlay, pick, hover, hideHover, prepareEngine, activate, onFallback}) {
   const stage = canvas.closest(".spatial-viewport");
   const selector = document.getElementById("map-backdrop");
   const status = document.getElementById("tile-status");
@@ -60,6 +62,7 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const host = document.createElement("div");
   host.className = "native-map";
+  host.inert = true;
   stage.prepend(host);
   const coords = ["nw","ne","se","sw"].map(key => [corners[key][1],corners[key][0]]);
   const viewBounds = [[Math.min(...coords.map(p=>p[0])), Math.min(...coords.map(p=>p[1]))],
@@ -67,8 +70,8 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   let map, initialZoom, styleRequest, currentStyle, lastVersion, lastFeatures, attributionControl;
   let terrainImage, lastTerrain;
   let hoverFrame = 0, lastHover;
-  let nativeActive = false, rejectTiles, watchdog;
-  let checkTiles = false, tilesArrived = false;
+  let nativeActive = false, fitted = false, styleMounted = false, rasterTileLoaded = false;
+  let slowNotice, watchdog, rejectTiles, tilted = false, stylePending = false;
   const styleCache = new Map();
   let point, unproject;
 
@@ -103,7 +106,7 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
       map.addSource(id,{type:"canvas",canvas,coordinates:coords,animate:false});
       map.addLayer({id,type:"raster",source:id,paint:{"raster-fade-duration":0}},before);
     };
-    const basemapLabels = map.getStyle().layers.find(layer => layer.type === "symbol")?.id;
+    const basemapLabels = map.getStyle().layers.find(layer => layer.type === "symbol" && map.getLayer(layer.id))?.id;
     if (currentStyle === "terrain") {
       terrainImage = document.createElement("canvas");
       terrainImage.width = cols;
@@ -159,7 +162,8 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
 
   function sync(snapshot = overlay()) {
     const source = map?.getSource("flood-depth");
-    if (!source) return;
+    const features = map?.getSource("flood-features");
+    if (!source || !features || !map.getLayer("flood-grid")) return;
     if (map.getSource("local-terrain") && lastTerrain !== snapshot.terrain) {
       lastTerrain = snapshot.terrain;
       terrainImage.getContext("2d").drawImage(lastTerrain,0,0);
@@ -172,7 +176,9 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
     }
     if (lastFeatures !== snapshot.features) {
       lastFeatures = snapshot.features;
-      map.getSource("flood-features").setData(featuresOf(snapshot.features)).catch(error => console.error(error));
+      features.setData(featuresOf(snapshot.features)).catch(error => {
+        if (map?.getSource("flood-features") === features) window.__auditMapError?.(error);
+      });
     }
     map.setPaintProperty("flood-depth","raster-opacity",snapshot.opacity);
     map.setPaintProperty("flood-depth","raster-resampling",snapshot.grid ? "nearest" : "linear");
@@ -180,12 +186,22 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
     map.setLayoutProperty("flood-grid","visibility",visibility(snapshot.depth && snapshot.grid));
   }
 
-  function reset() {
-    const bounds = map.cameraForBounds(viewBounds,{padding: Math.min(host.clientWidth,host.clientHeight) > 470 ? 33 : 23});
+  function setTilt(active) {
+    tilted = active;
+    map.easeTo({pitch:active ? 48 : 0, bearing:active ? -18 : 0, duration:reduce.matches ? 0 : 550});
+    return tilted;
+  }
+
+  function reset(animate = true) {
+    const bounds = map.cameraForBounds(viewBounds, {bearing:0, pitch:0,
+      padding:Math.min(host.clientWidth,host.clientHeight) > 470 ? 33 : 23});
     if (!bounds) return;
     initialZoom = bounds.zoom;
     map.setMinZoom(Math.max(0,initialZoom-.65));
-    map.jumpTo(bounds);
+    tilted = false;
+    const camera = {...bounds, pitch:0, bearing:0};
+    if (animate && !reduce.matches) map.easeTo({...camera, duration:380});
+    else map.jumpTo(camera);
     updateZoom();
   }
   function updateZoom() {
@@ -196,19 +212,24 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   }
 
   const controller = {sync, zoom(factor) { map.easeTo({zoom:map.getZoom()+Math.log2(factor),duration:reduce.matches ? 0 : 170}); },
-    reset, cssScale() {
+    reset, toggleTilt:() => setTilt(!tilted), isTilted:() => tilted, cssScale() {
       return Math.abs(map.project(point([width/2+1,height/2])).x - map.project(point([width/2,height/2])).x);
     }, focus(x,y) {
       map.easeTo({center:point([x,y]),zoom:Math.max(map.getZoom(),initialZoom+.65),duration:reduce.matches ? 0 : 220});
     }};
 
   function fallback(message) {
+    clearTimeout(slowNotice);
     clearTimeout(watchdog);
-    checkTiles = false;
+    styleRequest?.abort();
+    styleMounted = stylePending = false;
+    host.inert = true;
     map?.remove();
     map = null;
     attributionControl = null;
     nativeActive = false;
+    fitted = false;
+    tilted = false;
     selector.value = "terrain";
     stage.dataset.mapStyle = "terrain";
     stage.dataset.mapTiles = "terrain";
@@ -225,39 +246,60 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   }
 
   function bind(instance, AttributionControl) {
-    instance.on("style.load", () => {
+    function mountStyle() {
+      if (map !== instance || styleMounted || stylePending) return;
       try { installLayers(); }
-      catch (error) { window.__auditMapError?.(error); fallback("Map layers unavailable. Showing offline terrain."); return; }
-      if (!nativeActive) {
-        reset();
-        nativeActive = true;
-        activate(controller);
+      catch (error) {
+        window.__auditMapError?.(error);
+        fallback("Map layers unavailable. Showing offline terrain.");
+        return;
+      }
+      styleMounted = true;
+      prepareEngine(controller);
+      if (!fitted) {
+        instance.resize();
+        reset(false);
+        fitted = true;
       }
       if (attributionControl) instance.removeControl(attributionControl);
       attributionControl = new AttributionControl({compact:currentStyle !== "osm"});
       instance.addControl(attributionControl,"bottom-right");
+      window.__auditMapLoading?.(instance);
+    }
+
+    instance.on("style.load", mountStyle);
+    instance.on("load", mountStyle);
+    if (instance.isStyleLoaded()) mountStyle();
+
+    instance.on("sourcedata", event => {
+      if (styleMounted && event.sourceId === "basemap" && event.tile?.state === "loaded") rasterTileLoaded = true;
+    });
+    instance.on("render", () => {
+      if (!styleMounted || nativeActive || map !== instance) return;
+      const usableBase = currentStyle === "terrain" || (rasterStyles[currentStyle] ? rasterTileLoaded :
+        instance.queryRenderedFeatures().some(feature => feature.source === "openmaptiles"));
+      if (!usableBase || !instance.isSourceLoaded("flood-depth") || !instance.isSourceLoaded("flood-features")) return;
+      clearTimeout(slowNotice);
+      clearTimeout(watchdog);
+      nativeActive = true;
       stage.dataset.mapStyle = currentStyle;
+      stage.dataset.mapTiles = currentStyle === "terrain" ? "terrain" : "ready";
       status.textContent = "";
+      scale.hidden = true;
+      host.inert = false;
+      activate(controller);
+      updateZoom();
       window.__auditMap?.(instance);
     });
-    instance.on("sourcedata", e => {
-      if (e.sourceId !== (rasterStyles[currentStyle] ? "basemap" : "openmaptiles")) return;
-      if (e.tile || e.coord) {
-        tilesArrived = true;
-        stage.dataset.mapTiles = "ready";
-        status.textContent = "";
-      }
-    });
-    instance.on("error", e => {
-      // A style can load while all tiles are unavailable. Keep partial coverage if other tiles succeed.
-      if (!tilesArrived && checkTiles) {
-        rejectTiles = e.error;
-        window.__auditMapError?.(e.error);
-        status.textContent = "Connecting to basemap…";
-      }
+    instance.on("error", event => {
+      if (!nativeActive && !stylePending) rejectTiles = event.error;
     });
     instance.on("idle", () => {
-      if (checkTiles && rejectTiles && !tilesArrived) fallback("Basemap unavailable. Showing offline terrain.");
+      if (instance.isStyleLoaded()) mountStyle();
+      if (!nativeActive && !stylePending && rejectTiles) {
+        window.__auditMapError?.(rejectTiles);
+        fallback("Basemap unavailable. Showing offline terrain.");
+      }
     });
     instance.on("webglcontextlost", () => fallback("WebGL unavailable. Showing offline terrain."));
     instance.on("click", e => pick(...unproject(e.lngLat)));
@@ -288,6 +330,7 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   async function open(choice) {
     styleRequest?.abort();
     const request = styleRequest = new AbortController();
+    clearTimeout(slowNotice);
     clearTimeout(watchdog);
     if (choice === "terrain" && !map) {
       fallback("");
@@ -297,14 +340,24 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
       fallback("Online map unavailable. Showing offline terrain.");
       return;
     }
+    // Keep the local renderer in view while the hidden map loads its first usable frame.
+    if (map) onFallback();
+    host.inert = true;
+    nativeActive = styleMounted = rasterTileLoaded = false;
+    stylePending = true;
+    rejectTiles = null;
+    stage.dataset.mapStyle = "terrain";
+    stage.dataset.mapTiles = "loading";
     status.textContent = "Connecting to basemap…";
-    watchdog = setTimeout(() => {
-      if (request === styleRequest && (!nativeActive || (checkTiles && !tilesArrived))) {
-        request.abort();
-        window.__auditMapError?.(rejectTiles ?? new Error("Map initialization timed out for " + choice));
-        fallback("Basemap unavailable. Showing offline terrain.");
+    slowNotice = setTimeout(() => {
+      if (request === styleRequest && !nativeActive) {
+        stage.dataset.mapTiles = "terrain";
+        status.textContent = "Basemap slow. Showing local terrain.";
       }
-    }, 25000);
+    }, localFallbackDelay);
+    watchdog = setTimeout(() => {
+      if (request === styleRequest && !nativeActive) fallback("Basemap unavailable. Showing offline terrain.");
+    }, connectionDeadline);
     try {
       const [maplibregl,style] = await Promise.all([
         loadLibrary(), styleCache.get(choice) || baseStyle(choice,request.signal),
@@ -312,10 +365,7 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
       if (request.signal.aborted) return;
       styleCache.set(choice,style);
       currentStyle = choice;
-      tilesArrived = false;
-      rejectTiles = null;
-      checkTiles = choice !== "terrain";
-      stage.dataset.mapTiles = checkTiles ? "loading" : "terrain";
+      stylePending = false;
       if (map) {
         map.setStyle(structuredClone(style),{diff:false});
         return;
@@ -325,9 +375,9 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
       const dx = high[0]-low[0], dy = high[1]-low[1];
       try {
         map = new maplibregl.Map({container:host,style:structuredClone(style),center:[(low[0]+high[0])/2,(low[1]+high[1])/2],
-          zoom:11,maxZoom:19,maxBounds:[[low[0]-dx,low[1]-dy],[high[0]+dx,high[1]+dy]],
+          bounds:viewBounds, fitBoundsOptions:{padding:23}, maxZoom:19,maxBounds:[[low[0]-dx,low[1]-dy],[high[0]+dx,high[1]+dy]],
           attributionControl:false,dragRotate:false,pitchWithRotate:false,
-          touchPitch:false,maxPitch:0,keyboard:false,renderWorldCopies:false,
+          touchPitch:false,maxPitch:60,keyboard:false,renderWorldCopies:false,
         });
       } catch (error) {
         if (!(error instanceof maplibregl.GPUInitializationError)) throw error;
@@ -336,7 +386,6 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
       }
       map.touchZoomRotate.disableRotation();
       map.addControl(new maplibregl.ScaleControl({maxWidth:78,unit:"metric"}),"bottom-left");
-      scale.hidden = true;
       bind(map,maplibregl.AttributionControl);
     } catch (error) {
       if (!request.signal.aborted) {
@@ -347,7 +396,7 @@ function connect({canvas, corners, width, height, rows, cols, overlay, pick, hov
   }
 
   selector.addEventListener("change", () => open(selector.value));
-  window.addEventListener("offline", () => { if (currentStyle !== "terrain") fallback("Offline. Showing local terrain."); });
+  window.addEventListener("offline", () => { if (selector.value !== "terrain") fallback("Offline. Showing local terrain."); });
   window.addEventListener("online", () => { if (!map && selector.value === "terrain") status.textContent = ""; });
   open(selector.value);
 }

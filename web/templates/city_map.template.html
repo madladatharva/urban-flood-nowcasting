@@ -9,7 +9,9 @@
       <div class="city-camera" aria-label="Map controls">
         <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
         <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
-        <button type="button" id="zoom-reset">Reset</button><output id="zoom-level">1.0×</output>
+        <button type="button" id="zoom-reset">Reset</button>
+        <button type="button" id="zoom-3d" aria-label="Tilt map in 3D" aria-pressed="false" hidden>3D</button>
+        <output id="zoom-level">1.0×</output>
       </div>
     </div>
     <div class="city-canvas-wrap">
@@ -72,6 +74,7 @@
           <p class="note example-label">__EXAMPLE__</p>
         </form>
         <div id="city-route-result" aria-live="polite"></div>
+        <section id="route-departures" class="departure-window" hidden></section>
       </section>
       <section class="city-panel city-tool">
         <h2>Emergency &amp; helplines</h2>

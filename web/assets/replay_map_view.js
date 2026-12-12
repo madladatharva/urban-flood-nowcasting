@@ -7,6 +7,7 @@ function createPilotMap({canvas, bounds, redraw, prepare, onPick, onHover, contr
   const zoomIn = controls.in ?? byId("zoom-in");
   const zoomOut = controls.out ?? byId("zoom-out");
   const zoomReset = controls.reset ?? byId("zoom-reset");
+  const tilt = nativeMap ? byId("zoom-3d") : null;
   const backdrop = controls.backdrop === undefined ? byId("map-backdrop") : controls.backdrop;
   const attribution = backdrop && byId("tile-attribution");
   const scaleBar = backdrop && byId("map-scale");
@@ -25,7 +26,7 @@ function createPilotMap({canvas, bounds, redraw, prepare, onPick, onHover, contr
   let dragging = false;
   let pinch = null;
   const pointers = new Map();
-  let native;
+  let native, pendingNative;
   const testing = window.__benchmarkMap === true;
 
   function scheduleRender() {
@@ -67,7 +68,11 @@ function createPilotMap({canvas, bounds, redraw, prepare, onPick, onHover, contr
     if (drawPending) {
       drawPending = false;
       if (native) native.sync();
-      else { updateChrome(); redraw(); }
+      else {
+        pendingNative?.sync();
+        updateChrome();
+        redraw();
+      }
       if (started) performance.measure("flood-map:" + canvas.id, {start:started, end:performance.now(), detail:motion});
     }
     if (tween) scheduleRender();
@@ -248,7 +253,15 @@ function createPilotMap({canvas, bounds, redraw, prepare, onPick, onHover, contr
   window.addEventListener("scroll", () => { rect = null; }, {capture:true, passive:true});
   zoomIn.addEventListener("click", () => native ? native.zoom(1.4) : zoom(1.4));
   zoomOut.addEventListener("click", () => native ? native.zoom(1 / 1.4) : zoom(1 / 1.4));
-  zoomReset.addEventListener("click", () => native ? native.reset() : set({scale:1, x:0, y:0}, "zoom"));
+  zoomReset.addEventListener("click", () => {
+    if (native) {
+      native.reset();
+      tilt?.setAttribute("aria-pressed", "false");
+    } else set({scale:1, x:0, y:0}, "zoom");
+  });
+  tilt?.addEventListener("click", () => {
+    if (native) tilt.setAttribute("aria-pressed", String(native.toggleTilt()));
+  });
 
   const tooltip = onHover && hoverTooltip ? mapTooltip(canvas, fit) : null;
   if (attribution) attribution.hidden = true;
@@ -258,17 +271,34 @@ function createPilotMap({canvas, bounds, redraw, prepare, onPick, onHover, contr
     (window.floodMapRequests ??= []).push({canvas, corners:bounds.corners, width:w, height:h, ...nativeMap,
       pick:onPick, hideHover,
       hover(position, x, y) { tooltip?.show(position,onHover?.(x,y)); },
+      prepareEngine(engine) {
+        pendingNative = engine;
+        paint();
+      },
       activate(engine) {
         native = engine;
+        pendingNative = null;
+        if (tilt) {
+          tilt.hidden = false;
+          tilt.setAttribute("aria-pressed", String(engine.isTilted()));
+        }
         cancelGesture();
         stage.dataset.mapEngine = "maplibre";
         engine.sync();
       },
       onFallback() {
-        native = null;
+        native = pendingNative = null;
+        if (tilt) {
+          tilt.hidden = true;
+          tilt.setAttribute("aria-pressed", "false");
+        }
         stage.dataset.mapEngine = "canvas";
         if (scaleBar) scaleBar.hidden = false;
         lastChrome = null;
+        if (visible) {
+          updateChrome();
+          redraw();
+        }
         paint();
       },
     });

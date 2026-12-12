@@ -130,6 +130,7 @@ function connectStreetZoom({api, request, units, time}) {
       result = value;
       if (!pumped && !automatic) {
         storm = result;
+        uiEngineeringReading("zoom", {ms:result.compute_ms, label:result.label});
         cacheStaticLayers();
       } else {
         let volume = 0;
@@ -149,6 +150,7 @@ function connectStreetZoom({api, request, units, time}) {
       uiPumpResults(id("micro-pump-results"), result.recommended_pumps || []);
       updateFrame();
       if (pumped) uiToast("Street pump scenario solved in " + units(result.compute_ms,"ms",1));
+      return result;
     } catch (error) {
       if (current === controller && error.name !== "AbortError") status.textContent = error.message;
     } finally {
@@ -237,6 +239,6 @@ function connectStreetZoom({api, request, units, time}) {
     id("micro-pump-impact").textContent = "";
     id("micro-pump-results").replaceChildren();
     if (!dialog.open) dialog.showModal();
-    run(false);
+    return run(false);
   }};
 }

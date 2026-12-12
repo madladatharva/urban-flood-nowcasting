@@ -3,6 +3,11 @@ function connectRunControls(data, reload) {
   const id = name => document.getElementById(name);
   const dialog = id("audit-dialog");
   const content = id("audit-content");
+  const switchAuditTab = uiTabs(id("audit-tabs"), [
+    ["Validation & Data", ["#audit-content"]],
+    ["Architecture & Benchmarks", ["#audit-architecture"]],
+  ], "audit");
+  id("audit-tabs").querySelector('[role="tablist"]').setAttribute("aria-label", "Audit views");
   const auditStatus = id("audit-status");
   const status = id("live-run-status");
   const picker = id("run-switcher");
@@ -173,7 +178,49 @@ function connectRunControls(data, reload) {
     content.append(group);
   }
 
+  function drawEngineering(audit) {
+    const metrics = audit.engineering;
+    if (!metrics) return;
+    const integer = value => Number(value).toLocaleString("en-IN");
+    const timings = Object.values(metrics.whole_city_solves).map(row => row.compute_ms);
+    const min = Math.min(...timings), max = Math.max(...timings);
+    const frames = Object.values(metrics.whole_city_solves)[0]?.frames;
+    const readings = uiEngineeringReading();
+    const graph = metrics.road_graph;
+    const comparison = audit.ensemble_summary;
+    const coverage = comparison ? Object.values(comparison.locations).filter(row => row.model_count === 2).length : 0;
+    const score = [
+      ["Multi-city road graph", graph.city_count ? integer(graph.nodes) + " nodes" : "City graphs unavailable",
+        graph.city_count ? integer(graph.directed_edges) + " directed edges · " + graph.city_count + " cities" : "Available in the online three-city demo."],
+      ["Whole-city vectorized solve", timings.length
+        ? decimal(min, 1) + (min === max ? "" : "–" + decimal(max, 1)) + " ms" : "Timing unavailable",
+        timings.length ? frames + " frames · recorded for the displayed city grids" : ""],
+      ["On-demand 30 m street zoom", readings.zoom ? decimal(readings.zoom.ms, 1) + " ms" : "No timing for this run",
+        readings.zoom ? readings.zoom.label + " · 900 m × 900 m" : "Run a street zoom to measure."],
+      ["Greedy pump auto-optimizer", readings.pumps ? decimal(readings.pumps.ms, 1) + " ms" : "No timing for this run",
+        readings.pumps ? readings.pumps.evaluations + " evaluations · " + readings.pumps.count + " pumps placed" :
+          "Run Find Optimal Pumps to measure."],
+      ["Maximum water-balance residual", metrics.max_absolute_water_balance_error_l == null
+        ? "Residual unavailable" : residual(metrics.max_absolute_water_balance_error_l) + " L",
+        "Largest recorded absolute frame residual across available runs shown here."],
+      ["Runtime dependencies", metrics.dependencies.join(" · "), metrics.standalone_html],
+      ["Live forecast agreement", comparison ? coverage + " of " + Object.keys(comparison.locations).length + " centres paired" :
+        "No live comparison available", comparison ? "NOAA GFS and " + (comparison.open_meteo_model || "Open-Meteo") +
+        " · see Validation & Data for the window." : "Fetch a live forecast to compare models."],
+      ["Municipal pipe import", metrics.pipe_import_formats.join(" · "), "Editable templates and coupled what-if simulations in Street Labs."],
+    ];
+    id("audit-scorecard").replaceChildren(...score.map(([title, value, note]) => {
+      const card = element("div");
+      card.append(element("dt", title), element("dd", value),
+        ...(note ? [element("small", note)] : []));
+      return card;
+    }));
+    id("audit-engineering-note").textContent = audit.city_run_note ||
+      "Timings depend on the loaded run and this machine. Water balance measures numerical accounting.";
+  }
+
   function drawAudit(audit) {
+    drawEngineering(audit);
     id("audit-run").textContent = audit.run?.label ||
       (data.live_routes ? data.study_area : data.study_area + " · Embedded export");
     const entries = Object.values(audit.pilots);
@@ -248,11 +295,14 @@ function connectRunControls(data, reload) {
     }
   }
 
-  id("open-audit").addEventListener("click", async () => {
+  async function openAudit(tab = 0) {
+    switchAuditTab(tab);
+    id("audit-scorecard").replaceChildren();
+    id("audit-engineering-note").textContent = "";
     content.replaceChildren();
     id("audit-run").textContent = "";
     auditStatus.textContent = "Loading evidence…";
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
     request?.abort();
     const current = new AbortController();
@@ -263,9 +313,13 @@ function connectRunControls(data, reload) {
       if (!value) throw new Error("This export has no embedded audit.");
       drawAudit(value);
       auditStatus.textContent = "";
+      return true;
     } catch (error) {
       if (!current.signal.aborted) auditStatus.textContent = error.message;
     }
-  });
+    return false;
+  }
+  id("open-audit").addEventListener("click", () => openAudit());
   dialog.addEventListener("close", () => request?.abort());
+  return {openAudit};
 }

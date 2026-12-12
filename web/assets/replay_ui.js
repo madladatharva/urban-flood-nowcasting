@@ -66,7 +66,17 @@ const lastFrame = data.frames.length - 1;
 const startDate = calendar.format(new Date(data.start));
 const endDate = calendar.format(new Date(data.frames[lastFrame].time));
 const litres = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
-let selected = data.frames[0].depth_cm.indexOf(Math.max(...data.frames[0].depth_cm));
+let peakFrame = 0;
+let peakDepth = -Infinity;
+for (const [index, frame] of data.frames.entries()) {
+  const depth = frame.peak_depth_cm ?? Math.max(...frame.depth_cm);
+  if (depth >= peakDepth) {
+    peakDepth = depth;
+    peakFrame = index;
+  }
+}
+const initialDepths = data.frames[peakFrame].depth_cm;
+let selected = initialDepths.indexOf(Math.max(...initialDepths));
 let timer = null;
 let hasInspected = false;
 let mode = "citizen";
@@ -284,6 +294,7 @@ id("event-date").textContent = startDate === endDate
   : startDate + " " + time(data.start) + " – " + endDate + " " + time(data.frames[lastFrame].time) + " IST";
 id("study-extent").textContent = data.columns * data.cell_size_m + " × " + data.rows * data.cell_size_m + " m pilot";
 slider.max = lastFrame;
+slider.value = peakFrame;
 id("first-time").textContent = time(data.frames[0].time);
 id("last-time").textContent = time(data.frames[lastFrame].time);
 for (const [index, frame] of data.frames.entries()) {
@@ -544,6 +555,11 @@ function updateRoutePair(shortest, route, shortestUnassessed) {
   const advisory = id("temporal-advisory");
   advisory.hidden = !route.temporal_advisory;
   advisory.textContent = route.temporal_advisory?.message ?? "";
+  uiDepartures(id("route-departures"), route.temporal_advisory?.departure_window, data.frames[Number(slider.value)].time,
+    stamp => {
+      const index = data.frames.findIndex(frame => Date.parse(frame.time) === Date.parse(stamp));
+      if (index >= 0) jump(index);
+    }, Boolean(alternative));
   drawReportCautions("route-report-cautions", route.unverified_cautions);
   let status = "Both options follow the same path at this time.";
   if (!alternative) status = "No route meets the screening rules inside this study area.";
@@ -1084,8 +1100,27 @@ if (data.runs_url) {
 }
 setMode(initialMode);
 if (picker) picker.load(data.auto_demo_route ? data.route_example : null);
-connectRunControls(data, () => {
+const runControls = connectRunControls(data, () => {
   try { sessionStorage.setItem("flood-workspace-on-reload", mode); } catch {}
   window.location.reload();
+});
+if (data.runs_url) mountShowcaseTour(data, {
+  async kurlaPumps() {
+    if (!municipal || !scenarios.network) throw new Error("This run has no open-drains simulation for Kurla.");
+    setMode("municipal");
+    shell.showPanel("municipal", 1);
+    scenarioName = "network";
+    jump(data.frames.length - 1);
+    const result = await municipal.showcasePumps("network");
+    if (!result) throw new Error("The high-tide pump scenario could not be solved.");
+    shell.activeSimulation(true);
+    shell.showImpact();
+    draw();
+    return result.recommended_pumps.length + " pumps placed · solved in " + result.compute_ms.toFixed(1) + " ms.";
+  },
+  async engineering() {
+    if (!await runControls.openAudit(1)) throw new Error("The engineering audit could not be opened.");
+    return "The scorecard shows the actual run and tour timings.";
+  },
 });
 })();

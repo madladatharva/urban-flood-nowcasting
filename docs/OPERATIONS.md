@@ -31,17 +31,17 @@ For the five-minute professor demo, start at Overview, run Pune’s **2× Cloudb
 
 Use the Sun/Moon button beside Audit to switch themes. The selection follows you across the command center. Dark Mode switches Streets or Minimal Light to Dark Command, while Classic OSM, Satellite and Offline Terrain stay selected. The same theme control works in standalone HTML exports.
 
-Run the browser layout audit with `.venv/bin/python tests/verify_ui_layout.py`. It requires Node.js with Puppeteer available and uses Chrome (set `CHROME_PATH` for another executable). It starts its own demo with a temporary reports database and checks all seven pages at three viewport sizes in Light and Dark, plus the terrain fallback and the standalone export. The audit intercepts Classic OSM tile requests with a local fixture to avoid sending automated traffic to the public OSM tile service.
+Run the browser layout audit with `.venv/bin/python -m tests.browser.verify_ui_layout`. It requires Node.js with Puppeteer available and uses Chrome (set `CHROME_PATH` for another executable). It starts its own demo with a temporary reports database and checks all seven pages at three viewport sizes in Light and Dark, plus the terrain fallback and the standalone export. The audit intercepts Classic OSM tile requests with a local fixture to avoid sending automated traffic to the public OSM tile service.
 
 ## Build the citywide runs
 
 ```sh
-.venv/bin/python city_data.py
-.venv/bin/python city_nowcast.py
+.venv/bin/python -m pravah.cities.city_data
+.venv/bin/python -m pravah.cities.city_nowcast
 .venv/bin/python demo.py
 ```
 
-The first command caches the South Mumbai Copernicus tile and the OSM arterial roads and facilities. Bring the Pune-region DEM and July GFS files from the earlier setup. The default city build writes GeoTIFFs, forcing and JSON metadata to `outputs/sprint7/cities/20240724T18Z_20240724T22Z/`. The demo loads that cache alongside its 30 m pilot labs. Pass `--city-run <folder>` to select another build. Running `route_server.py --forecast-run <folder>` by itself opens the legacy Kurla viewer at `/`. Add `--city-run <folder>` to enable the command center there. [Pune-region DEM](#replay-the-pune-and-pimpri-chinchwad-pilots) · [July GFS](#replay-an-archived-weather-model-forecast) · [OpenStreetMap data and ODbL](https://www.openstreetmap.org/copyright)
+The first command caches the South Mumbai Copernicus tile and the OSM arterial roads and facilities. Bring the Pune-region DEM and July GFS files from the earlier setup. The default city build writes GeoTIFFs, forcing and JSON metadata to `outputs/cities/20240724T18Z_20240724T22Z/`. The demo loads that cache alongside its 30 m pilot labs. Pass `--city-run <folder>` to select another build. Running `python -m pravah.server.route_server --forecast-run <folder>` by itself opens the legacy Kurla viewer at `/`. Add `--city-run <folder>` to enable the command center there. [Pune-region DEM](#replay-the-pune-and-pimpri-chinchwad-pilots) · [July GFS](#replay-an-archived-weather-model-forecast) · [OpenStreetMap data and ODbL](https://www.openstreetmap.org/copyright)
 
 | Method | City endpoint | Inputs and output |
 | --- | --- | --- |
@@ -70,13 +70,13 @@ To export an existing 30 m pilot, use `/pilots/{id}/api/v1/export.geojson` (or `
 
 ## Run the first prototype
 
-Run `python3 simulation.py` from this directory. The script uses standard Python and synthetic rainfall to compare two storms on one street. It reports how much water enters, drains, and remains during each interval, along with the average depth in a fixed pool.
+Run `python3 -m pravah.model.simulation` from this directory. The script uses standard Python and synthetic rainfall to compare two storms on one street. It reports how much water enters, drains, and remains during each interval, along with the average depth in a fixed pool.
 
 The street model starts dry, assumes all rain runs into the pool, and uses a fixed drain capacity.
 
-Run `python3 terrain.py` to see water move between two neighbouring areas at different elevations. The second example follows one storm with a drain in the lower area. Each interval adds rainfall, moves water between the cells, and drains water from the lower cell. The model assumes level ground within each cell, instant redistribution, and a fixed drain capacity.
+Run `python3 -m pravah.model.terrain` to see water move between two neighbouring areas at different elevations. The second example follows one storm with a drain in the lower area. Each interval adds rainfall, moves water between the cells, and drains water from the lower cell. The model assumes level ground within each cell, instant redistribution, and a fixed drain capacity.
 
-Run `.venv/bin/python grid.py` for a 3 × 3 terrain with a drain in the centre. It prints the interval water balance and final depths. The solver uses sub-stepped Manning transfers between orthogonal cells. Its timing has yet to be calibrated against measured flow. Run `.venv/bin/python -m unittest tests.test_grid` to check the grid model.
+Run `.venv/bin/python -m pravah.model.grid` for a 3 × 3 terrain with a drain in the centre. It prints the interval water balance and final depths. The solver uses sub-stepped Manning transfers between orthogonal cells. Its timing has yet to be calibrated against measured flow. Run `.venv/bin/python -m unittest tests.unit.test_grid` to check the grid model.
 
 ## Run the real-terrain demo
 
@@ -85,49 +85,50 @@ The sample uses a 900 m square near Kurla, Mumbai, centred at 19.0630° N, 72.88
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-mkdir -p data
+mkdir -p data/terrain data/roads data/imerg
 curl --fail --location \
   https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_E072_00_DEM/Copernicus_DSM_COG_10_N19_00_E072_00_DEM.tif \
-  --output data/kurla_copernicus.tif
-.venv/bin/python real_terrain.py
+  --output data/terrain/kurla_copernicus.tif
+.venv/bin/python -m pravah.model.real_terrain
 ```
 
 Elevation source: Copernicus DEM GLO-30, 2021 release via AWS, tile N19 E072. [Licence and attribution terms](https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf#page=15). Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
 
-When `data/<area>_osm_map.json` exists, the solver uses mapped footprints and buffered roads and railways to estimate fractional land cover. Pass `--roads` to use another extract. Unclassified cells use 75% impervious cover, Manning friction 0.035 and an 8 mm/h pervious infiltration rate. Without a map extract the solver uses a fully impervious surface. `--substep-seconds` sets the maximum internal step (60 seconds by default). Timed runs still write one depth band every 30 minutes. Each band includes `infiltrated_litres` and `balance_error_l`.
+When `data/roads/<area>_osm_map.json` exists, the solver uses mapped footprints and buffered roads and railways to estimate fractional land cover. Pass `--roads` to use another extract. Unclassified cells use 75% impervious cover, Manning friction 0.035 and an 8 mm/h pervious infiltration rate. Without a map extract the solver uses a fully impervious surface. `--substep-seconds` sets the maximum internal step (60 seconds by default). Timed runs still write one depth band every 30 minutes. Each band includes `infiltrated_litres` and `balance_error_l`.
 
 ## Replay a Mumbai storm
 
 The sample replays 02:00–05:00 IST on 8 July 2024. It uses a single 0.1° cell of [NASA GPM IMERG Final V07 via NOAA](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html), at 19.05° N, 72.85° E. Each rate in mm/hour is multiplied by half an hour to get the amount applied to every terrain cell. These are satellite estimates for a broad area. The replay uses a closed boundary and no drains, and needs local observations before its depths can be validated.
 
 ```sh
+mkdir -p data/imerg
 curl --fail --location --globoff \
   'https://erddap.aoml.noaa.gov/hdb/erddap/griddap/precipitation_2024_v07.csv?precipitation[(2024-07-07T20:30:00Z):1:(2024-07-07T23:00:00Z)][(19.05)][(72.85)]' \
-  --output data/kurla_imerg_2024-07-08.csv
-.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv
+  --output data/imerg/kurla_imerg_2024-07-08.csv
+.venv/bin/python -m pravah.model.real_terrain --rainfall data/imerg/kurla_imerg_2024-07-08.csv
 ```
 
-The replay writes `outputs/kurla_replay_depth.tif` with six depth layers, one for the end of each 30-minute interval. NASA product DOI [10.5067/GPM/IMERG/3B-HH/07](https://doi.org/10.5067/GPM/IMERG/3B-HH/07).
+The replay writes `outputs/replays/kurla_replay_depth.tif` with six depth layers, one for the end of each 30-minute interval. NASA product DOI [10.5067/GPM/IMERG/3B-HH/07](https://doi.org/10.5067/GPM/IMERG/3B-HH/07).
 
-Run `.venv/bin/python replay_map.py` after the replay to export the offline viewer, then open `outputs/kurla_replay_map.html` in a browser. The slider selects a depth layer. Select a map cell to inspect its depth, elevation, and coordinates.
+Run `.venv/bin/python -m pravah.server.replay_map` after the replay to export the offline viewer, then open `outputs/replays/kurla_replay_map.html` in a browser. The slider selects a depth layer. Select a map cell to inspect its depth, elevation, and coordinates.
 
 To compare drainage against that baseline, place the [illustrative inlets](../examples/kurla_illustrative_inlets.csv) into the same replay and export both runs:
 
 ```sh
-.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv \
+.venv/bin/python -m pravah.model.real_terrain --rainfall data/imerg/kurla_imerg_2024-07-08.csv \
   --inlets examples/kurla_illustrative_inlets.csv
-.venv/bin/python replay_map.py --compare-replay outputs/kurla_replay_drained_depth.tif
+.venv/bin/python -m pravah.server.replay_map --compare-replay outputs/replays/kurla_replay_drained_depth.tif
 ```
 
-Open `outputs/kurla_drainage_comparison.html` and toggle **Use illustrative inlets**. The example places inlets in three distinct cells where the baseline pooled water. Their coordinates and capacities are demonstration inputs. In this scenario, each inlet directly removes water from its cell, limited by its rate and the water present.
+Open `outputs/replays/kurla_drainage_comparison.html` and toggle **Use illustrative inlets**. The example places inlets in three distinct cells where the baseline pooled water. Their coordinates and capacities are demonstration inputs. In this scenario, each inlet directly removes water from its cell, limited by its rate and the water present.
 
 For a shared bottleneck, run the [illustrative pipe network](../examples/kurla_illustrative_network.json) and export its comparison:
 
 ```sh
-.venv/bin/python real_terrain.py --rainfall data/kurla_imerg_2024-07-08.csv \
+.venv/bin/python -m pravah.model.real_terrain --rainfall data/imerg/kurla_imerg_2024-07-08.csv \
   --network examples/kurla_illustrative_network.json
-.venv/bin/python replay_map.py --compare-replay outputs/kurla_replay_network_depth.tif \
-  --output outputs/kurla_network_comparison.html
+.venv/bin/python -m pravah.server.replay_map --compare-replay outputs/replays/kurla_replay_network_depth.tif \
+  --output outputs/replays/kurla_network_comparison.html
 ```
 
 Toggle **Use illustrative pipe network** in the exported map. Inlets feed one shared junction and an outlet beyond the study area. Each step admits surface water, moves it at most one pipe hop, and returns anything beyond a junction's storage limit to the surface. A pipe with a zero capacity is closed. This example uses assumed storage and capacity, and represents overflow without calculating pipe pressures or travel times.
@@ -137,22 +138,22 @@ Overlay road centre lines on the same replay:
 ```sh
 curl --fail --location --compressed \
   'https://api.openstreetmap.org/api/0.6/map.json?bbox=72.8779,19.0586,72.8871,19.0674' \
-  --output data/kurla_osm_map.json
-.venv/bin/python replay_map.py --roads data/kurla_osm_map.json \
-  --compare-replay outputs/kurla_replay_network_depth.tif
+  --output data/roads/kurla_osm_map.json
+.venv/bin/python -m pravah.server.replay_map --roads data/roads/kurla_osm_map.json \
+  --compare-replay outputs/replays/kurla_replay_network_depth.tif
 ```
 
-Open `outputs/kurla_road_screening.html`. The exporter splits road lines wherever they cross a terrain cell. The map flags each piece when that cell reaches the illustrative 10 cm threshold and shows the flagged length at the selected time. Bridges, tunnels and roads tagged at a separate level are drawn but excluded from the screening. Road geometry reflects the map at download time and cannot establish access or passability during the 2024 event. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+Open `outputs/replays/kurla_road_screening.html`. The exporter splits road lines wherever they cross a terrain cell. The map flags each piece when that cell reaches the illustrative 10 cm threshold and shows the flagged length at the selected time. Bridges, tunnels and roads tagged at a separate level are drawn but excluded from the screening. Road geometry reflects the map at download time and cannot establish access or passability during the 2024 event. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 
 Generate a route comparison for one demo trip between two OpenStreetMap road nodes:
 
 ```sh
-.venv/bin/python replay_map.py --roads data/kurla_osm_map.json \
-  --compare-replay outputs/kurla_replay_network_depth.tif \
+.venv/bin/python -m pravah.server.replay_map --roads data/roads/kurla_osm_map.json \
+  --compare-replay outputs/replays/kurla_replay_network_depth.tif \
   --route 7380517077 13394483489
 ```
 
-Open `outputs/kurla_route_comparison.html`. The shortest route minimizes mapped length. The alternative also excludes road edges that cross model cells at or above 10 cm, plus separate levels where the model cannot estimate road depth. Routes stay inside the study square and use shared road nodes, mapped one-way directions, and basic motor access tags. The demo does not apply turn restrictions, verified closures, or changing conditions over the duration of a trip.
+Open `outputs/replays/kurla_route_comparison.html`. The shortest route minimizes mapped length. The alternative also excludes road edges that cross model cells at or above 10 cm, plus separate levels where the model cannot estimate road depth. Routes stay inside the study square and use shared road nodes, mapped one-way directions, and basic motor access tags. The demo does not apply turn restrictions, verified closures, or changing conditions over the duration of a trip.
 
 ## Replay the Pune and Pimpri-Chinchwad pilots
 
@@ -166,49 +167,49 @@ Pass `--area` to select a pilot. Each pilot uses a 900 m square of 30 m cells. T
 Download the shared Copernicus DEM GLO-30 tile (2021 release, N18 E073, same licence and attribution as the Kurla tile) and [NASA IMERG Final V07 samples via NOAA](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html). The pilots use separate IMERG cells.
 
 ```sh
-mkdir -p data
+mkdir -p data/terrain data/roads data/imerg
 curl --fail --location \
   'https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N18_00_E073_00_DEM/Copernicus_DSM_COG_10_N18_00_E073_00_DEM.tif' \
-  --output data/pune_region_copernicus.tif
+  --output data/terrain/pune_region_copernicus.tif
 rain_url='https://erddap.aoml.noaa.gov/hdb/erddap/griddap/precipitation_2024_v07.csv?precipitation[(2024-07-24T22:00:00Z):1:(2024-07-25T00:30:00Z)]'
 curl --fail --location --globoff "${rain_url}[(18.45)][(73.85)]" \
-  --output data/pune_imerg_2024-07-25.csv
+  --output data/imerg/pune_imerg_2024-07-25.csv
 curl --fail --location --globoff "${rain_url}[(18.55)][(73.85)]" \
-  --output data/pcmc_imerg_2024-07-25.csv
-.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv
-.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv
+  --output data/imerg/pcmc_imerg_2024-07-25.csv
+.venv/bin/python -m pravah.model.real_terrain --area pune --rainfall data/imerg/pune_imerg_2024-07-25.csv
+.venv/bin/python -m pravah.model.real_terrain --area pcmc --rainfall data/imerg/pcmc_imerg_2024-07-25.csv
 ```
 
-The commands write `outputs/pune_replay_depth.tif` and `outputs/pcmc_replay_depth.tif` with six half-hour depth layers each. These baselines apply the historical satellite rain uniformly within each pilot with no drains or upstream river inflow. Upstream flow is needed to represent the documented river flooding.
+The commands write `outputs/replays/pune_replay_depth.tif` and `outputs/replays/pcmc_replay_depth.tif` with six half-hour depth layers each. These baselines apply the historical satellite rain uniformly within each pilot with no drains or upstream river inflow. Upstream flow is needed to represent the documented river flooding.
 
 Download an OpenStreetMap extract for each pilot and use it to export the offline road maps. Omit `--roads` for a depth-only map.
 
 ```sh
 curl --fail --location --compressed \
   'https://api.openstreetmap.org/api/0.6/map.json?bbox=73.8174,18.4751,73.8266,18.4839' \
-  --output data/pune_osm_map.json
+  --output data/roads/pune_osm_map.json
 curl --fail --location --compressed \
   'https://api.openstreetmap.org/api/0.6/map.json?bbox=73.8194,18.5706,73.8286,18.5794' \
-  --output data/pcmc_osm_map.json
-.venv/bin/python replay_map.py --area pune --roads data/pune_osm_map.json
-.venv/bin/python replay_map.py --area pcmc --roads data/pcmc_osm_map.json
+  --output data/roads/pcmc_osm_map.json
+.venv/bin/python -m pravah.server.replay_map --area pune --roads data/roads/pune_osm_map.json
+.venv/bin/python -m pravah.server.replay_map --area pcmc --roads data/roads/pcmc_osm_map.json
 ```
 
-Open `outputs/pune_road_screening.html` or `outputs/pcmc_road_screening.html`. These maps use present-day road geometry with the historical rainfall replay. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+Open `outputs/replays/pune_road_screening.html` or `outputs/replays/pcmc_road_screening.html`. These maps use present-day road geometry with the historical rainfall replay. Road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 
 ## Add upstream inflow to a historical replay
 
 `--inflow` adds water at an edge cell before each routing step. Set `start_utc` to the replay start with a UTC offset. Give each entry its latitude and longitude inside an edge cell and six `flow_m3s` values in interval order. Each rate is the average cubic metres per second over one half hour. For example, 0.04 m³/s adds 72,000 litres in 30 minutes. Include a `source` that identifies the data or labels the rates as illustrative.
 
 ```sh
-.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv \
+.venv/bin/python -m pravah.model.real_terrain --area pune --rainfall data/imerg/pune_imerg_2024-07-25.csv \
   --inflow examples/pune_illustrative_inflow.json
-.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv \
+.venv/bin/python -m pravah.model.real_terrain --area pcmc --rainfall data/imerg/pcmc_imerg_2024-07-25.csv \
   --inflow examples/pcmc_illustrative_inflow.json
-.venv/bin/python replay_map.py --area pune --replay outputs/pune_replay_inflow_depth.tif \
-  --output outputs/pune_inflow_map.html
-.venv/bin/python replay_map.py --area pcmc --replay outputs/pcmc_replay_inflow_depth.tif \
-  --output outputs/pcmc_inflow_map.html
+.venv/bin/python -m pravah.server.replay_map --area pune --replay outputs/replays/pune_replay_inflow_depth.tif \
+  --output outputs/replays/pune_inflow_map.html
+.venv/bin/python -m pravah.server.replay_map --area pcmc --replay outputs/replays/pcmc_replay_inflow_depth.tif \
+  --output outputs/replays/pcmc_inflow_map.html
 ```
 
 These examples use assumed rates at edge cells near the mapped Mutha and Pavana channels. The map shows the inflow source and interval volume. With inflow alone, surface water stays inside the grid.
@@ -218,14 +219,14 @@ These examples use assumed rates at edge cells near the mapped Mutha and Pavana 
 `--outlets` opens selected edge cells. After surface routing, each outlet removes water above `crest_depth_cm` (a depth relative to the terrain cell) up to `max_flow_m3s` multiplied by the interval length. The examples use a 2 cm crest and a cap of 0.02 m³/s, or 36,000 litres per half-hour. Water exits here before the storm drains run. All other edges stay closed except for prescribed inflows.
 
 ```sh
-.venv/bin/python real_terrain.py --area pune --rainfall data/pune_imerg_2024-07-25.csv \
+.venv/bin/python -m pravah.model.real_terrain --area pune --rainfall data/imerg/pune_imerg_2024-07-25.csv \
   --inflow examples/pune_illustrative_inflow.json --outlets examples/pune_illustrative_outlets.json
-.venv/bin/python real_terrain.py --area pcmc --rainfall data/pcmc_imerg_2024-07-25.csv \
+.venv/bin/python -m pravah.model.real_terrain --area pcmc --rainfall data/imerg/pcmc_imerg_2024-07-25.csv \
   --inflow examples/pcmc_illustrative_inflow.json --outlets examples/pcmc_illustrative_outlets.json
-.venv/bin/python replay_map.py --area pune --replay outputs/pune_replay_inflow_outlets_depth.tif \
-  --output outputs/pune_outlet_map.html
-.venv/bin/python replay_map.py --area pcmc --replay outputs/pcmc_replay_inflow_outlets_depth.tif \
-  --output outputs/pcmc_outlet_map.html
+.venv/bin/python -m pravah.server.replay_map --area pune --replay outputs/replays/pune_replay_inflow_outlets_depth.tif \
+  --output outputs/replays/pune_outlet_map.html
+.venv/bin/python -m pravah.server.replay_map --area pcmc --replay outputs/replays/pcmc_replay_inflow_outlets_depth.tif \
+  --output outputs/replays/pcmc_outlet_map.html
 ```
 
 The depth layers record rain, infiltration, upstream inflow, downstream discharge, storm-drain discharge, and surface and pipe storage in litres per interval. The maps show the inflow and outlet sources and the separate volumes. The outlet settings are illustrative. An event reconstruction needs measured upstream flows, downstream water levels or a calibrated relationship between water level and discharge, and a check against observed flooding.
@@ -235,24 +236,24 @@ The depth layers record rain, infiltration, upstream inflow, downstream discharg
 `--forecast` reads a rainfall forecast JSON for the selected pilot. Provide a rainfall source label, an issue time, and six consecutive half-hour intervals in order. Each `rain_mm` is the rainfall accumulated over that interval, applied uniformly over the pilot. Give every timestamp a UTC offset. The map shows when the rainfall was issued and the valid time of each simulated depth.
 
 ```sh
-.venv/bin/python real_terrain.py --area pune --forecast examples/pune_illustrative_forecast.json
-.venv/bin/python replay_map.py --area pune --replay outputs/pune_forecast_depth.tif \
-  --output outputs/pune_forecast_map.html
+.venv/bin/python -m pravah.model.real_terrain --area pune --forecast examples/pune_illustrative_forecast.json
+.venv/bin/python -m pravah.server.replay_map --area pune --replay outputs/replays/pune_forecast_depth.tif \
+  --output outputs/replays/pune_forecast_map.html
 ```
 
 The example uses assumed rainfall and starts with a dry grid. It exercises the forecast workflow with an unvalidated scenario. IMD's public Mumbai radar page publishes recent observations as images. Its district nowcast API publishes warning categories. A live radar-derived run still needs numerical rainfall forecasts that cover the pilots and the half-hour intervals. [IMD radar products](https://mausam.imd.gov.in/mumbai/index_radar.php) · [IMD API reference](https://api.imd.gov.in/public/api_reference.html)
 
-To test route screening on the forecast, use `.venv/bin/python route_server.py --area pune --replay outputs/pune_forecast_depth.tif --viewer` after downloading the pilot's roads.
+To test route screening on the forecast, use `.venv/bin/python -m pravah.server.route_server --area pune --replay outputs/replays/pune_forecast_depth.tif --viewer` after downloading the pilot's roads.
 
 ### Use rainfall forecast files from another provider
 
 Place `kurla_forecast.json`, `pune_forecast.json`, and `pcmc_forecast.json` in one local folder. Use the same format as the [single-pilot example](../examples/pune_illustrative_forecast.json). All three must cover the same six half-hour intervals. Use the provider's original issue time and put the product, coverage and any conversion assumptions in `source`. Each `rain_mm` is the amount accumulated over one half-hour, representative of that pilot.
 
 ```sh
-.venv/bin/python nowcast.py --forecast-dir data/rain_forecasts/example_run
+.venv/bin/python -m pravah.forecast.nowcast --forecast-dir data/rain_forecasts/example_run
 ```
 
-The command reads local files without downloading weather data. It checks each pilot's identity, source, issue time, and time steps before building under `outputs/nowcasts/imported/`. Updated input files produce a separate run folder. Pass the folder containing the printed index to `route_server.py --forecast-run` to open the same three pilots in the route viewer. The drainage comparison options also work with local input files.
+The command reads local files without downloading weather data. It checks each pilot's identity, source, issue time, and time steps before building under `outputs/forecasts/imported/`. Updated input files produce a separate run folder. Pass the folder containing the printed index to `python -m pravah.server.route_server --forecast-run` to open the same three pilots in the route viewer. The drainage comparison options also work with local input files.
 
 For a Doppler-derived run, obtain numerical rainfall forecasts covering the three pilots in this format. The public IMD radar and API pages provide imagery and regional warnings. IMD's Mumbai SWIRLS demonstration link and Radar Data Supply Portal require sign-in. The portal guide describes how to request radar data. Confirm that the requested product contains forecast rainfall amounts, units, coverage and valid times before converting it. [IMD public API reference](https://api.imd.gov.in/public/api_reference.html) · [IMD Mumbai SWIRLS entry](https://nwp.imd.gov.in/fdp_now/menu_1.php) · [IMD radar data request guide](https://radarapi.imd.gov.in/Received_data/dsp_userguide.pdf)
 
@@ -261,19 +262,19 @@ For a Doppler-derived run, obtain numerical rainfall forecasts covering the thre
 The NOAA Global Forecast System (GFS) adapter provides a test input while Doppler-radar access is pending. After downloading the elevation tiles above, run this from the repository root:
 
 ```sh
-.venv/bin/python nowcast.py
+.venv/bin/python -m pravah.forecast.nowcast
 ```
 
-The command starts the three-hour window at the next whole hour. It tries the four most recent NOAA model cycles, newest first, until it finds all four hourly rain layers. Open the printed `outputs/nowcasts/<cycle>_<start>/index.html` for the maps and forecast rainfall totals for Kurla, Sinhagad Road and Old Sangvi. Each map uses the local OpenStreetMap extract when present. The folder appears after all three maps and depth rasters are ready.
+The command starts the three-hour window at the next whole hour. It tries the four most recent NOAA model cycles, newest first, until it finds all four hourly rain layers. Open the printed `outputs/forecasts/live/<cycle>_<start>/index.html` for the maps and forecast rainfall totals for Kurla, Sinhagad Road and Old Sangvi. Each map uses the local OpenStreetMap extract when present. The folder appears after all three maps and depth rasters are ready.
 
 To run one pilot manually, choose an available forecast cycle and a whole-hour start. The example uses the 06:00 UTC cycle and a 14:00–17:00 UTC window on 6 December 2026. Use a recent available cycle when NOMADS no longer serves that date.
 
 ```sh
-.venv/bin/python gfs_forecast.py --cycle-utc 2026-12-06T06:00:00Z \
+.venv/bin/python -m pravah.forecast.gfs_forecast --cycle-utc 2026-12-06T06:00:00Z \
   --start-utc 2026-12-06T14:00:00Z
-.venv/bin/python real_terrain.py --area pune \
+.venv/bin/python -m pravah.model.real_terrain --area pune \
   --forecast data/gfs/20261206T06Z_20261206T14Z/pune_forecast.json \
-  --output outputs/pune_gfs_20261206T14Z_depth.tif
+  --output outputs/replays/pune_gfs_20261206T14Z_depth.tif
 ```
 
 The adapter writes raw GRIB2 subsets and one JSON file per pilot. It samples the closest 0.25° cell, subtracts each pair of consecutive rain accumulations, and splits each hourly amount evenly between two half-hour steps. Pune and PCMC can share a GFS cell at this resolution. The forecast keeps the model's initialization separate from the time the last required layer reached NOAA's public archive. [NOAA GFS](https://www.ncei.noaa.gov/products/weather-climate-models/global-forecast) · [NOMADS subsetting](https://nomads.ncep.noaa.gov/info.php?page=opendap_grib_migration) · [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/)
@@ -283,18 +284,18 @@ The adapter writes raw GRIB2 subsets and one JSON file per pilot. It samples the
 Supply both timestamps to `nowcast.py` to rebuild the three maps for a historical forecast window:
 
 ```sh
-.venv/bin/python nowcast.py --cycle-utc 2024-07-24T18:00:00Z \
+.venv/bin/python -m pravah.forecast.nowcast --cycle-utc 2024-07-24T18:00:00Z \
   --start-utc 2024-07-24T22:00:00Z
 ```
 
-This example covers 03:30–06:30 IST on 25 July 2024, the same window as the Pune and PCMC satellite replays. The command uses the NOAA file index to fetch only the required surface precipitation records and checks that all four layers reached the archive before or at the window start. Open the printed index under `outputs/nowcasts/archive/`. These maps use forecast rain and a dry initial grid. Comparing them with the historical rain replay can reveal differences in the rainfall input. Checking street flood depths requires separate flood observations. [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA partial downloads](https://nomads.ncep.noaa.gov/info.php?page=fastdownload)
+This example covers 03:30–06:30 IST on 25 July 2024, the same window as the Pune and PCMC satellite replays. The command uses the NOAA file index to fetch only the required surface precipitation records and checks that all four layers reached the archive before or at the window start. Open the printed index under `outputs/forecasts/archive/`. These maps use forecast rain and a dry initial grid. Comparing them with the historical rain replay can reveal differences in the rainfall input. Checking street flood depths requires separate flood observations. [NOAA archive](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA partial downloads](https://nomads.ncep.noaa.gov/info.php?page=fastdownload)
 
 ### Compare illustrative drainage in the forecast
 
 Add `--compare-drainage` to either forecast command. For the July example, run:
 
 ```sh
-.venv/bin/python nowcast.py --compare-drainage \
+.venv/bin/python -m pravah.forecast.nowcast --compare-drainage \
   --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
 ```
 
@@ -303,21 +304,21 @@ This creates a folder ending in `_drainage`. Toggle **Use illustrative pipe netw
 Use `--compare-blockage` to add a third scenario:
 
 ```sh
-.venv/bin/python nowcast.py --compare-blockage \
+.venv/bin/python -m pravah.forecast.nowcast --compare-blockage \
   --cycle-utc 2024-07-24T18:00:00Z --start-utc 2024-07-24T22:00:00Z
 ```
 
 Open the index in the resulting `_blockage` folder. Under **Drainage scenario**, choose **No Drains**, **Open Drains**, or **Blocked Outfalls**. The blockage sets the pipe outlet capacities to zero from the first interval. Inlets, storage, internal pipe capacities, rain, and terrain stay fixed between the open and blocked networks. Water can still enter and move through pipes, fill their junctions, and return to the surface when storage fills.
 
-Use `--force` after changing a terrain or drainage input, the road extract or the HTML template. A successful rebuild replaces the generated run after all scenarios and maps are ready. `run.json` records the solver version, driver schema version and configured substep. Use `--output-root outputs/sprint1` to build beside an older archive for comparison.
+Use `--force` after changing a terrain or drainage input, the road extract or the HTML template. A successful rebuild replaces the generated run after all scenarios and maps are ready. `run.json` records the solver version, driver schema version and configured substep. Use `--output-root outputs/replays/comparisons` to build beside an older archive for comparison.
 
 ## Use the local routing API
 
 Open all three pilots from a single forecast folder created by `nowcast.py`:
 
 ```sh
-.venv/bin/python route_server.py \
-  --forecast-run outputs/nowcasts/archive/20240724T18Z_20240724T22Z
+.venv/bin/python -m pravah.server.route_server \
+  --forecast-run outputs/forecasts/archive/20240724T18Z_20240724T22Z_blockage
 ```
 
 The viewer opens on the Kurla map. Choose **Mumbai · Kurla**, **Pune · Sinhagad Rd**, or **PCMC · Old Sangvi** and move the timeline. **Citizen View** gives you shareable alerts, route and refuge screening, street-level depth charts, and community reports. **Municipal Command** shows priority hotspots, incident moderation, what-if interventions, and the printable dispatch brief. Open **Rainfall, water balance & provenance** for the input and model readings. The viewer needs the OpenStreetMap extracts and terrain files for all three pilots. [Open the local forecast viewer](http://127.0.0.1:8000/)
@@ -326,7 +327,7 @@ Drag to pan after zooming in with the wheel or map buttons. **Terrain** is the l
 
 For direct API calls, use `/pilots/<area>/api/v1/replay`, `/pilots/<area>/api/v1/nodes`, or `/pilots/<area>/api/v1/routes`, where `<area>` is `kurla`, `pune`, or `pcmc`.
 
-`GET /api/v1/runs` lists saved runs, the active run, and the refresh state. In that list, a run's top-level rainfall total is the wettest pilot's total. Per-pilot values are in `pilots`. `POST /api/v1/runs/activate` takes `{"run_id":"archive"}` or another listed ID. `POST /api/v1/runs/fetch-live` accepts an empty JSON object or `{"force":true}` and starts a background job. Live forecasts are saved under `outputs/live_nowcasts/`. Pass `--runs-root` to discover additional runs. Switches preserve the shared report database and expire earlier what-if IDs. The admin token applies to report moderation.
+`GET /api/v1/runs` lists saved runs, the active run, and the refresh state. In that list, a run's top-level rainfall total is the wettest pilot's total. Per-pilot values are in `pilots`. `POST /api/v1/runs/activate` takes `{"run_id":"archive"}` or another listed ID. `POST /api/v1/runs/fetch-live` accepts an empty JSON object or `{"force":true}` and starts a background job. Live forecasts are saved under `outputs/forecasts/live/`. Pass `--runs-root` to discover additional runs. Switches preserve the shared report database and expire earlier what-if IDs. The admin token applies to report moderation.
 
 `GET /api/v1/validation` reports the active run’s solver settings, scenario peaks, recorded water-balance residuals, available GFS–IMERG comparisons, and field and citizen validation. For each pilot it checks local IMERG files named `data/<pilot>_imerg_YYYY-MM-DD.csv` covering the six required intervals. A missing reference or timed depth sample leaves the corresponding metrics empty. The same endpoint is available in single-pilot mode, and standalone exports embed a static audit.
 
@@ -345,7 +346,7 @@ Use a `_blockage` folder to compare all three scenarios in the route viewer. Req
 Start the server after generating the baseline and network replays. The network input is optional. The server listens only on this computer.
 
 ```sh
-.venv/bin/python route_server.py --network-replay outputs/kurla_replay_network_depth.tif
+.venv/bin/python -m pravah.server.route_server --network-replay outputs/replays/kurla_replay_network_depth.tif
 ```
 
 `GET /api/v1/replay` lists the loaded scenarios and valid frame times. `GET /api/v1/nodes` gives eligible OpenStreetMap node IDs and their coordinates. To compare the demo trip at 05:00 IST, run this from a second terminal:
@@ -362,13 +363,13 @@ Turn on **Refuges** to see dry and wet candidates. To check the nearest reachabl
 
 Add `--viewer` to the server command to select your own trip. Search for each street or use **Pick on map** beside the start and destination. On the map, you can move from cell to cell with the arrow keys and select a nearby road point with Enter. The map requests fresh routes as you change the time or drainage scenario. The exported HTML files still work offline with their original demo trip. [Open the local map](http://127.0.0.1:8000/)
 
-For the Pune and PCMC replays, start the server with `.venv/bin/python route_server.py --area pune --viewer` or `.venv/bin/python route_server.py --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
+For the Pune and PCMC replays, start the server with `.venv/bin/python -m pravah.server.route_server --area pune --viewer` or `.venv/bin/python -m pravah.server.route_server --area pcmc --viewer`. Run one pilot per server and use `--port` to run them simultaneously. The viewer loads an example trip when both road nodes are available in the extract. Try the last frame at 06:30 IST to see whether the shortest route crosses a flagged cell and the model can find an alternative.
 
 ### Collect and review citizen reports
 
 In **Citizen View**, choose **Report Waterlogging Here** to use the inspected cell, or **Choose spot on map** to select a different spot. Pending reports add a caution to intersecting routes. A verified depth can only increase the depth used for screening. A verified road closure excludes the cell in every travel mode. In **Municipal Command**, **Resolve** and **Dismiss** remove that report's influence. Each moderation action refreshes the advisory, triage, routes, refuge searches and markers. The model check compares verified depth reports with the original model, including its wet-hit fraction and mean absolute depth error.
 
-Reports use a local SQLite file. Grouped mode defaults to `reports.sqlite3` inside the forecast run. Single-pilot mode defaults to `outputs/reports.sqlite3`. Forecast rebuilding replaces generated maps and preserves the report database. Use `--reports-db :memory:` for a disposable demo. Set `--admin-token` to require the same value in the viewer's moderation field or the API's `X-Admin-Token` header.
+Reports use a local SQLite file. Grouped mode defaults to `reports.sqlite3` inside the forecast run. Single-pilot mode defaults to `outputs/reports/street_lab.sqlite3`. Forecast rebuilding replaces generated maps and preserves the report database. Use `--reports-db :memory:` for a disposable demo. Set `--admin-token` to require the same value in the viewer's moderation field or the API's `X-Admin-Token` header.
 
 | Method | Relative API path | Input |
 | --- | --- | --- |
@@ -395,22 +396,24 @@ The priority score assigns up to 40 points for depth, 15 for lead time, 15 for f
 Generate the 25 July GFS forecast above and use the Pune and PCMC IMERG files from the historical replay setup:
 
 ```sh
-.venv/bin/python evaluate_rainfall.py \
+mkdir -p outputs/validation
+.venv/bin/python -m pravah.operations.evaluate_rainfall \
   --forecast-dir data/gfs/archive/20240724T18Z_20240724T22Z \
-  --imerg pune data/pune_imerg_2024-07-25.csv \
-  --imerg pcmc data/pcmc_imerg_2024-07-25.csv \
-  > outputs/rainfall_comparison_2024-07-25.json
+  --imerg pune data/imerg/pune_imerg_2024-07-25.csv \
+  --imerg pcmc data/imerg/pcmc_imerg_2024-07-25.csv \
+  > outputs/validation/rainfall_comparison_2024-07-25.json
 ```
 
 For Kurla, use the IMERG file from the 8 July Mumbai replay. This forecast window covers 02:30–05:30 IST:
 
 ```sh
-.venv/bin/python nowcast.py --cycle-utc 2024-07-07T12:00:00Z \
+mkdir -p outputs/validation
+.venv/bin/python -m pravah.forecast.nowcast --cycle-utc 2024-07-07T12:00:00Z \
   --start-utc 2024-07-07T21:00:00Z
-.venv/bin/python evaluate_rainfall.py \
+.venv/bin/python -m pravah.operations.evaluate_rainfall \
   --forecast-dir data/gfs/archive/20240707T12Z_20240707T21Z \
-  --imerg kurla data/kurla_imerg_2024-07-08.csv \
-  > outputs/rainfall_comparison_2024-07-08.json
+  --imerg kurla data/imerg/kurla_imerg_2024-07-08.csv \
+  > outputs/validation/rainfall_comparison_2024-07-08.json
 ```
 
 The report pairs the forecast and satellite rain by interval start. It multiplies each IMERG rate in mm/hour by 0.5 hours to get millimetres of rain. A negative total difference means the forecast gives less rain than IMERG. The mean absolute interval error averages the size of the six differences. The GFS adapter divides hourly rain evenly between half-hours, so the interval differences include that approximation. The 0.25° GFS and 0.1° IMERG cells cover different areas, and IMERG is an estimate. Use street-level observations to check flood depths separately. [NASA IMERG](https://gpm.nasa.gov/data/imerg) · [NOAA ERDDAP](https://erddap.aoml.noaa.gov/hdb/erddap/info/precipitation_2024_v07/index.html)
@@ -420,7 +423,8 @@ The report pairs the forecast and satellite rain by interval start. It multiplie
 Run the public evidence examples against the three historical baselines after generating the replays:
 
 ```sh
-.venv/bin/python validate_replay.py --all-pilots > outputs/public_evidence_validation.json
+mkdir -p outputs/validation
+.venv/bin/python -m pravah.operations.validate_replay --all-pilots > outputs/validation/public_evidence_validation.json
 ```
 
 The report gives the checked window, matched count, and exclusion reasons for each pilot. The public examples document local flooding and related events. They currently have zero point matches because the reports lack a confirmed outdoor point and measurement time within the pilot. The reports leave wet/dry scores and depth error empty when the necessary evidence is missing.
@@ -428,16 +432,16 @@ The report gives the checked window, matched count, and exclusion reasons for ea
 Supply an evidence CSV and a replay to check one scenario:
 
 ```sh
-.venv/bin/python validate_replay.py examples/kurla_public_evidence.csv \
-  --replay outputs/kurla_replay_network_depth.tif
+.venv/bin/python -m pravah.operations.validate_replay examples/kurla_public_evidence.csv \
+  --replay outputs/replays/kurla_replay_network_depth.tif
 ```
 
 Pass `--observations` to the map exporter to display how many records matched the selected scenario:
 
 ```sh
-.venv/bin/python replay_map.py --area pune \
+.venv/bin/python -m pravah.server.replay_map --area pune \
   --observations examples/pune_public_evidence.csv \
-  --output outputs/pune_replay_evidence.html
+  --output outputs/replays/pune_replay_evidence.html
 ```
 
 For a usable record, supply a surface observation's latitude, longitude, timestamp with UTC offset, and source. Use `wet` or `dry` for an observed condition, `depth` with a measured depth in centimetres, or `context` for supporting reports. The checker samples the containing cell in the nearest replay frame within 15 minutes and skips exact time ties. A 0.1 cm model threshold is used for wet/dry checks and can be changed with `--wet-threshold-cm`. The counts describe the supplied points, and depth error is reported only for measured depths.
@@ -466,4 +470,4 @@ curl -fsS http://127.0.0.1:8001/pilots/kurla/api/v1/optimize-pumps \
   -d '{"base_scenario":"network","tide_level_m":4.8,"pump_count":2,"capacity_l_per_s":300}'
 ```
 
-Run the archived comparison with `.venv/bin/python -m tests.benchmark_sprint11` when the July pilot and city caches are present.
+Run the archived comparison with `.venv/bin/python -m benchmarks.compound_flooding` when the July pilot and city caches are present.

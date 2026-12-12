@@ -743,6 +743,8 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
         showImportedDrains();
       }
       if (automatic) {
+        uiEngineeringReading("pumps", {ms:result.compute_ms, evaluations:result.evaluations_run,
+          count:result.recommended_pumps.length});
         state.pumps = result.parameters.pumps.map(pump => ({...pump, optimized: true}));
         renderPumps();
       }
@@ -766,6 +768,7 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
       const imposed = result.boundary_forcing ? result.boundary_forcing.label + ". " : "";
       status.textContent = placed + imposed + "What-if active for the map, routes and refuge search.";
       redraw();
+      return result;
     } catch (error) {
       if (running === request) {
         status.textContent = error.message || "The what-if simulation failed.";
@@ -975,7 +978,16 @@ function connectMunicipalTools({apiBase, redraw, stopOtherPicking, focusCell, on
   });
 
   return {
-    state, refresh, placePump, invalidateTriage: () => { cancel("triage"); redraw(); },
+    state, refresh, placePump,
+    showcasePumps(scenario) {
+      id("reset-whatif").click();
+      state.scenario = scenario;
+      boundary.set(4.8);
+      id("whatif-auto-count").value = "2";
+      id("whatif-auto-objective").value = "balanced";
+      return runSimulation(true);
+    },
+    invalidateTriage: () => { cancel("triage"); redraw(); },
     stopPicking: () => { if (state.picking) setPicking(false); },
     simulationFor: scenario => state.scenario === scenario ? state.simulation : null,
   };

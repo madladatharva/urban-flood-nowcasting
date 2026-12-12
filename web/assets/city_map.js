@@ -30,7 +30,12 @@
   function metrics(node, entries) {
     node.replaceChildren(...entries.map(([label, value]) => {
       const item = element("div");
-      item.append(element("dt", label), element("dd", value));
+      const reading = element("dd", value);
+      if (node.id === "regional-metrics") {
+        item.className = "kpi";
+        reading.className = "kpi-value";
+      }
+      item.append(element("dt", label), reading);
       return item;
     }));
   }
@@ -51,21 +56,22 @@
     const select = field => card.querySelector('[data-field="' + field + '"]');
     tier(select("tier"), triage.alert_level);
     select("coverage").textContent = units(summary.coverage_km2, "km²", 1) + " of modelled land · " + summary.cell_size_m + " m cells";
+    select("frame").textContent = date.format(new Date(summary.valid_time_utc)) + " · " + time(summary.valid_time_utc);
     metrics(select("metrics"), [
-      ["Rainfall over 3 h", units(summary.total_rain_mm, "mm")], ["Peak at this frame", units(summary.current_peak_depth_cm, "cm")],
+      ["Peak at this frame", units(summary.current_peak_depth_cm, "cm")], ["Rainfall over 3 h", units(summary.total_rain_mm, "mm")],
       ["Flooded ≥10 cm", units(triage.flooded_land_km2_ge_10cm, "km²")], ["Flooded ≥20 cm", units(triage.flooded_land_km2_ge_20cm, "km²")],
       ["Flagged arterials", units(triage.flagged_arterial_km, "km")],
     ]);
     card.dataset.tier = triage.alert_level;
-    const bars = [[1, summary.current_peak_depth_cm, 40],
-      [2, triage.flooded_land_km2_ge_10cm, summary.coverage_km2],
-      [4, triage.flagged_arterial_km, summary.arterial_road_km || 50]];
-    for (const [index,value,max] of bars) {
-      const item = select("metrics").children[index];
-      item.classList.add("impact-metric");
-      item.style.setProperty("--metric-width", (value > 0 ? Math.max(3, Math.min(100, 100 * value / max)) : 0) + "%");
-    }
-    const ranked = triage.most_exposed_watch_locations;
+    select("metrics").children[0].classList.add("overview-peak");
+    const flooded = select("metrics").children[2];
+    const share = 100 * triage.flooded_land_km2_ge_10cm / summary.coverage_km2;
+    const progress = element("progress", null, "overview-area-bar");
+    progress.max = 100;
+    progress.value = Number.isFinite(share) ? share : 0;
+    progress.setAttribute("aria-label", progress.value.toFixed(1) + "% of city grid land at 10 cm or deeper");
+    flooded.append(progress, element("small", progress.value.toFixed(1) + "% of covered land"));
+    const ranked = triage.most_exposed_watch_locations.slice(0, 3);
     select("watch").replaceChildren(...(ranked.length ? ranked.map(site => {
       const item = element("li");
       const link = element("a", site.name);
@@ -107,8 +113,10 @@
       if (visible.length) {
         id("regional-metrics").lastElementChild.append(element("small",
           chokeAlerts + " chokepoints · " + (reports == null ? "incidents unavailable" : reports + " verified incidents"), "overview-alert-breakdown"));
-        const stamp = visible[0].summary.valid_time_utc;
-        id("regional-window").textContent = date.format(new Date(stamp)) + " · " + time(stamp) + " · Final forecast frame";
+        const stamps = [...new Set(visible.map(item => item.summary.valid_time_utc))];
+        id("regional-window").textContent = stamps.length === 1 ?
+          date.format(new Date(stamps[0])) + " · " + time(stamps[0]) + " · Final model frame"
+          : "Final model frames from multiple dates · local times on each city card";
       }
       id("regional-status").textContent = complete
         ? "Regional totals sum the city grids. Overlap between model bounds can count twice."
@@ -126,7 +134,20 @@
   });
   if (data.overview) {
     initTheme();
-    regional();
+    const loaded = regional();
+    mountShowcaseTour(data, {async overview() {
+      const status = await request("/api/v1/runs");
+      if (status.active_run_id !== "imerg_monsoon" && status.runs.some(run => run.id === "imerg_monsoon")) {
+        await request("/api/v1/runs/activate", {body:{run_id:"imerg_monsoon"}});
+        location.reload();
+        return;
+      }
+      await loaded;
+      id("city-command-cards").classList.add("showcase-highlight");
+      id("city-command-cards").scrollIntoView({block:"nearest"});
+      return status.active_run_id === "imerg_monsoon" ? "Three city grids showing the July IMERG events."
+        : "Showing the available NOAA GFS archive.";
+    }});
     return;
   }
 
@@ -598,24 +619,37 @@
   function fetchRoutes() {
     const fields = routeFields();
     const output = id("city-route-result");
+    const strip = id("route-departures");
     cancel("routes");
     state.routes = null;
     draw();
-    if (!state.requestRoute) return;
+    if (!state.requestRoute) { strip.hidden = true; return; }
     if (!fields) {
+      strip.hidden = true;
       output.textContent = "Choose both endpoints.";
       return;
     }
     output.textContent = "Screening arterial routes…";
-    latest("routes", signal => request(selectedURL("routes", fields), {signal}), value => {
+    return latest("routes", signal => request(selectedURL("routes", fields), {signal}), value => {
       state.routes = value;
       cacheRoute(value.shortest);
       cacheRoute(value.alternative);
       output.replaceChildren(routeDetails("Shortest arterial route", value.shortest),
         routeDetails(value.same_path ? "Same path passed screening" : "Flood-screened detour", value.alternative),
         element("p", value.notice, "note"));
+      const path = value.alternative || value.shortest;
+      uiDepartures(strip, path.temporal_advisory.departure_window, data.times[state.frame], stamp => {
+        const index = data.times.findIndex(time => Date.parse(time) === Date.parse(stamp));
+        if (index < 0) return;
+        stop();
+        state.frame = index;
+        refreshContext();
+      }, Boolean(value.alternative));
       draw();
-    }, error => output.textContent = error.message);
+    }, error => {
+      output.textContent = error.message;
+      strip.hidden = true;
+    });
   }
 
   function fetchEvacuation() {
@@ -684,7 +718,7 @@
     const site = state.selected;
     if (!site) return;
     const target = site.id ? {locality_id:site.id} : {lat:site.lat, lon:site.lon};
-    micro.open({...target, ...(state.sim ? {sim_id:state.sim} : {})}, state.frame);
+    return micro.open({...target, ...(state.sim ? {sim_id:state.sim} : {})}, state.frame);
   }
 
   function fetchSitrep() {
@@ -761,7 +795,7 @@
     state.requestRoute = true;
     fetchRoutes();
   });
-  id("city-example").addEventListener("click", () => {
+  function runExampleTrip() {
     const [start, end, vehicle] = data.example;
     id("start-locality").value = start;
     id("end-locality").value = end;
@@ -770,9 +804,11 @@
     for (const end of ["start","end"]) id(end + "-locality").querySelector('[value="__map__"]')?.remove();
     setPicking(null);
     state.requestRoute = true;
-    fetchRoutes();
+    updateVehicles();
     fetchEvacuation();
-  });
+    return fetchRoutes();
+  }
+  id("city-example").addEventListener("click", runExampleTrip);
   id("city-vehicle").addEventListener("change", () => {
     inputsChanged();
     fetchEvacuation();
@@ -802,7 +838,6 @@
     for (const button of vehicles.children) button.setAttribute("aria-pressed",String(button.dataset.vehicle === selector.value));
   }
   selector.addEventListener("change",updateVehicles);
-  id("city-example").addEventListener("click",updateVehicles);
   updateVehicles();
   const multiplier = id("rain-multiplier");
   const syncPreset = uiPresets(multiplier, id("cloudburst"));
@@ -922,4 +957,26 @@
   switchMode(state.mode);
   refreshContext({checkExpired:true});
   if (state.selected) camera.focus(...pointPixels(state.selected.point));
+  mountShowcaseTour(data, {
+    async puneRoute() {
+      switchMode("citizen");
+      shell.showPanel("citizen", 0);
+      stop();
+      state.sim = null;
+      state.frame = data.times.length - 1;
+      refreshContext();
+      await runExampleTrip();
+      if (!state.routes) throw new Error("The Pune example trip could not be calculated.");
+      return state.routes.alternative && !state.routes.same_path ?
+        "The model found a screened detour for the two-wheeler." : "The trip comparison is ready.";
+    },
+    async banerZoom() {
+      const baner = points.get("baner");
+      if (!baner) throw new Error("Baner is outside the loaded city data.");
+      select(baner, true);
+      const result = await openMicro();
+      if (!result) throw new Error("The Baner street zoom could not be solved.");
+      return "Baner solved in " + result.compute_ms.toFixed(1) + " ms.";
+    },
+  });
 })();

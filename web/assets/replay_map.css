@@ -169,6 +169,11 @@ aside { grid-column: 2; grid-row: 2; display: grid; gap: 0.8rem; }
   color: var(--accent-dark); background: none; padding-inline: 0.2rem;
   text-decoration: underline; text-underline-offset: 0.18em;
 }
+.route-shortcuts { gap:.38rem; }
+.route-shortcuts .route-shortcut-button {
+  border:1px solid var(--border); border-radius:999px; background:transparent;
+  padding:.3rem .7rem; font-size:.77rem; font-weight:650;
+}
 #picker-guidance, #route-status { margin-top: 0.45rem; }
 #route-status:empty { display: none; }
 #route-output { margin-top: 0.55rem; padding-top: 0.55rem; border-top: 1px solid var(--border); }
